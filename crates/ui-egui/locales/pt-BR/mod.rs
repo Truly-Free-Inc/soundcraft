@@ -850,7 +850,6 @@ fn menu_translate(source: &str) -> Option<&'static str> {
         "About" => "Sobre",
         "Contributors" => "Colaboradores",
         "Models" => "Modelos",
-        "Join us on Discord" => "Participe no Discord",
         "C major" => "Dó maior",
         "Channel format" => "Formato de canal",
         "Create up to 128 tracks at a time." => "Crie até 128 faixas por vez.",

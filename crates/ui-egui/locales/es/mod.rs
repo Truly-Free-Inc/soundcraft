@@ -1146,7 +1146,6 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Instruments" => "Instrumentos",
         "Interface scale" => "Escala de la interfaz",
         "Invert" => "Invertir",
-        "Join us on Discord" => "Únete a nosotros en Discord",
         "jumbo" => "gigante",
         "Key" => "Tonalidad",
         "Key Signature" => "Armadura",

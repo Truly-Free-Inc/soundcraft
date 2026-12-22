@@ -536,7 +536,6 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Instruments" => "Instruments",
         "Interface scale" => "Échelle de l'interface",
         "Invert" => "Inverser",
-        "Join us on Discord" => "Rejoignez-nous sur Discord",
         "jumbo" => "géante",
         "Key" => "Tonalité",
         "Key Signature" => "Armure",
