@@ -1,0 +1,37 @@
+name: Hub web build
+
+# Builds the browser version (packaging/web/package.sh) and uploads the zip as an artifact, without
+# the signing secrets or other platforms the shared release workflow needs.
+on:
+  workflow_dispatch:
+  push:
+    branches: [hub-studio-bridge]
+
+permissions:
+  contents: read
+
+jobs:
+  web:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - name: Install trunk
+        run: |
+          curl -fsSL https://github.com/trunk-rs/trunk/releases/download/v0.21.14/trunk-x86_64-unknown-linux-gnu.tar.gz | tar -xz -C "$HOME/.cargo/bin" trunk
+          trunk --version
+      - name: Add swap for the wasm build
+        run: |
+          sudo fallocate -l 6G /mnt/hub-swap && sudo chmod 600 /mnt/hub-swap && sudo mkswap /mnt/hub-swap && sudo swapon /mnt/hub-swap
+          free -h
+      - name: Build and zip
+        run: packaging/web/package.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: soundcraft-web
+          path: dist/release/soundcraft-web-*.zip
+          if-no-files-found: error
