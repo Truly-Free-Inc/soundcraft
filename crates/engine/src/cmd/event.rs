@@ -30,7 +30,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Quantize...",
             ["Event", "MIDI Operations"],
             Some("Alt+0"),
-            "{grid?: 1/16 | ticks, strength?: 100, swing?: 0, clips?}",
+            "{grid?: 1/16 | ticks, strength?: 100, swing?: 0, clips?} — 960 ticks per quarter note",
             has_selection,
             quantize
         ),
@@ -83,7 +83,15 @@ pub fn specs() -> Vec<CommandSpec> {
             e.transport_requests.push(crate::TransportRequest::AllNotesOff);
             Ok(json!({}))
         }),
-        cmd!("event.midi_note", "Add MIDI Note", [], None, "{clip, pitch, start_ticks, length_ticks, velocity?: 100}", has_selection, add_note),
+        cmd!(
+            "event.midi_note",
+            "Add MIDI Note",
+            [],
+            None,
+            "{clip, pitch, start_ticks, length_ticks, velocity?: 100} — ticks from the clip start, 960 ticks per quarter note",
+            has_selection,
+            add_note
+        ),
         cmd!(
             "markers.add",
             "New Memory Location",

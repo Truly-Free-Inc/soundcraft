@@ -25,10 +25,15 @@ pub fn specs() -> Vec<CommandSpec> {
             Ok(json!(v))
         }),
         cmd!(query "engine.history", "Undo History", ["Window"], None, "{}", always, |e, _| Ok(json!({"undo": e.undo_history(), "can_redo": e.can_redo()}))),
-        cmd!(query "engine.plugins", "List Plugins", [], None, "{}", always, |_, _| {
-            let v: Vec<_> = soundcraft_dsp::plugins().iter().map(|p| json!({"id": p.id, "name": p.name, "category": p.category, "instrument": p.is_instrument, "params": p.params})).collect();
-            Ok(json!(v))
-        }),
+        cmd!(
+            query "engine.plugins",
+            "List Plugins",
+            [],
+            None,
+            "{kind?: instrument|effect, query?: text in name or id, limit?, offset?: 0} — no params: every built-in plugin as a bare array; with any of them: {plugins, total, offset}, where total counts every match before limit/offset",
+            always,
+            plugins
+        ),
         cmd!(query "engine.parity", "Parity Report", [], None, "{}", always, |_, _| Ok(crate::catalog::parity_json())),
         cmd!(query "session.format_time", "Format Time", [], None, "{at: samples, format?: bars_beats|min_secs|timecode|feet_frames|samples}", always, |e, p| {
             let at = position_param(e, "session.format_time", p, "at")?.unwrap_or(0);
@@ -37,4 +42,53 @@ pub fn specs() -> Vec<CommandSpec> {
             Ok(json!({"text": s.format_position(at, f)}))
         }),
     ]
+}
+
+fn plugins(_: &mut crate::Engine, p: &Value) -> crate::Result<Value> {
+    let entry = |p: &soundcraft_dsp::PluginInfo| json!({"id": p.id, "name": p.name, "category": p.category, "instrument": p.is_instrument, "params": p.params});
+    let all = soundcraft_dsp::plugins();
+    if !["kind", "query", "limit", "offset"].iter().any(|k| p.get(*k).is_some_and(|v| !v.is_null())) {
+        return Ok(json!(all.iter().map(|x| entry(x)).collect::<Vec<_>>()));
+    }
+    let instrument = match str_param(p, "kind") {
+        None => None,
+        Some("instrument") => Some(true),
+        Some("effect") => Some(false),
+        Some(k) => return Err(bad("engine.plugins", format!("unknown kind `{k}`: use instrument or effect"))),
+    };
+    let q = str_param(p, "query").map(str::to_lowercase);
+    let count = |k: &str| p.get(k).and_then(Value::as_u64).map(|n| usize::try_from(n).unwrap_or(usize::MAX));
+    let matches: Vec<_> = all
+        .iter()
+        .filter(|x| instrument.is_none_or(|i| x.is_instrument == i))
+        .filter(|x| q.as_deref().is_none_or(|q| x.name.to_lowercase().contains(q) || x.id.to_lowercase().contains(q)))
+        .collect();
+    let offset = count("offset").unwrap_or(0);
+    let page: Vec<_> = matches.iter().skip(offset).take(count("limit").unwrap_or(usize::MAX)).map(|x| entry(x)).collect();
+    Ok(json!({"plugins": page, "total": matches.len(), "offset": offset}))
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::Engine;
+    use serde_json::json;
+
+    #[test]
+    fn plugins_filter_and_page_without_changing_the_default() {
+        let mut e = Engine::default();
+        let all = e.execute("engine.plugins", &json!({})).unwrap();
+        let all = all.as_array().unwrap();
+        let instruments = all.iter().filter(|p| p["instrument"] == true).count();
+        let r = e.execute("engine.plugins", &json!({"kind": "instrument"})).unwrap();
+        assert_eq!(r["total"], instruments);
+        assert!(r["plugins"].as_array().unwrap().iter().all(|p| p["instrument"] == true));
+        let r = e.execute("engine.plugins", &json!({"kind": "effect", "limit": 2, "offset": 1})).unwrap();
+        assert_eq!(r["total"], all.len() - instruments);
+        assert!(r["plugins"].as_array().unwrap().len() <= 2);
+        assert_eq!(r["plugins"][0]["id"], all.iter().filter(|p| p["instrument"] == false).nth(1).unwrap()["id"]);
+        let name = all[0]["name"].as_str().unwrap().to_uppercase();
+        let r = e.execute("engine.plugins", &json!({"query": name})).unwrap();
+        assert!(r["plugins"].as_array().unwrap().iter().any(|p| p["id"] == all[0]["id"]));
+        assert!(e.execute("engine.plugins", &json!({"kind": "synth"})).is_err());
+    }
 }

@@ -9,22 +9,58 @@ use soundcraft_time::TICKS_PER_QUARTER;
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
-        cmd!(query "midi.notes", "List MIDI Notes", [], None, "{clip}", always, notes),
+        cmd!(query "midi.notes", "List MIDI Notes", [], None, "{clip} → notes with start and length in ticks (960 ticks per quarter note) from the clip start", always, notes),
         cmd!(
             "midi.new_clip",
             "New MIDI Clip",
             ["Clip"],
             None,
-            "{track, start?, end?|length?} (default: the edit selection, or 1 bar)",
+            "{track, start?, end?|length?, notes?: [{pitch, start_ticks, length_ticks?: 480, velocity?: 100, channel?: 0}]} (default: the edit selection, or 1 bar) — start/end/length are positions; note times are ticks from the clip start, 960 ticks per quarter note (notes also take start/length, as midi.notes returns them). Every note is checked first: one bad note fails the call, naming its index",
             has_tracks,
             new_clip
         ),
-        cmd!("midi.note_add", "Add Note", [], None, "{clip, pitch, start_ticks, length_ticks?: 480, velocity?: 100, channel?: 0}", always, note_add),
-        cmd!("midi.note_edit", "Edit Note", [], None, "{clip, index, pitch?, start_ticks?, length_ticks?, velocity?}", always, note_edit),
+        cmd!(
+            "midi.note_add",
+            "Add Note",
+            [],
+            None,
+            "{clip, pitch, start_ticks, length_ticks?: 480, velocity?: 100, channel?: 0} — ticks from the clip start, 960 ticks per quarter note; for many notes use midi.notes_add",
+            always,
+            note_add
+        ),
+        cmd!(
+            "midi.notes_add",
+            "Add Notes",
+            [],
+            None,
+            "{clip, notes: [{pitch, start_ticks, length_ticks?: 480, velocity?: 100, channel?: 0}]} → {added, notes, indices} — one undo step; ticks from the clip start, 960 ticks per quarter note (notes also take start/length, as midi.notes returns them). Every note is checked first: one bad note adds none and names its index",
+            always,
+            notes_add
+        ),
+        cmd!(
+            "midi.note_edit",
+            "Edit Note",
+            [],
+            None,
+            "{clip, index, pitch?, start_ticks?, length_ticks?, velocity?} — 960 ticks per quarter note",
+            always,
+            note_edit
+        ),
         cmd!("midi.note_delete", "Delete Notes", [], None, "{clip, indices: [n]}", always, note_delete),
-        cmd!("midi.notes_move", "Move Notes", [], None, "{clip, indices: [n], ticks?: 0, semitones?: 0}", always, notes_move),
+        cmd!(
+            "midi.notes_move",
+            "Move Notes",
+            [],
+            None,
+            "{clip, indices: [n], ticks?: 0, semitones?: 0} — 960 ticks per quarter note",
+            always,
+            notes_move
+        ),
     ]
 }
+
+// Command hints spell out the tick resolution; keep them in step with the engine's.
+const _: () = assert!(TICKS_PER_QUARTER == 960);
 
 fn seq_mut<'a>(e: &'a mut Engine, id: ClipId, cmd: &str) -> Result<&'a mut Sequence> {
     match e.session_mut().find_clip_mut(id).map(|c| &mut c.content) {
@@ -54,11 +90,79 @@ fn new_clip(e: &mut Engine, p: &Value) -> Result<Value> {
         let start = bar.line_at_or_before(r.start, s.sample_rate, &s.tempo, s.frame_rate);
         r = soundcraft_time::Range::new(start, bar.next_line(start, s.sample_rate, &s.tempo, s.frame_rate));
     }
+    let notes = match p.get("notes") {
+        None | Some(Value::Null) => None,
+        Some(_) => Some(parse_notes("midi.new_clip", p)?),
+    };
+    let mut seq = Sequence::default();
+    if let Some(n) = &notes {
+        seq.notes.extend_from_slice(n);
+        seq.sort();
+    }
     let s = e.session_mut();
     let id = s.new_clip_id();
     let name = s.track(t).map(|x| x.name.clone()).unwrap_or_default();
-    crate::edit::place_clip(s, t, Clip::midi(id, name, r.start, r.len(), Sequence::default()));
-    Ok(json!({"clip": id, "start": r.start, "end": r.end}))
+    crate::edit::place_clip(s, t, Clip::midi(id, name, r.start, r.len(), seq));
+    let mut out = json!({"clip": id, "start": r.start, "end": r.end});
+    if let Some(n) = notes {
+        out["notes"] = json!(n.len());
+    }
+    Ok(out)
+}
+
+/// Reads `notes` for a bulk add, checking every note before any is used so a bad one changes nothing.
+fn parse_notes(cmd: &str, p: &Value) -> Result<Vec<Note>> {
+    let arr = p
+        .get("notes")
+        .and_then(Value::as_array)
+        .ok_or_else(|| bad(cmd, "`notes` must be an array of {pitch, start_ticks, length_ticks?, velocity?, channel?}"))?;
+    arr.iter().enumerate().map(|(i, v)| parse_note(v).map_err(|m| bad(cmd, format!("notes[{i}]: {m}")))).collect()
+}
+
+fn parse_note(v: &Value) -> std::result::Result<Note, String> {
+    if !v.is_object() {
+        return Err("must be an object {pitch, start_ticks, length_ticks?, velocity?, channel?}".into());
+    }
+    let int = |keys: &[&str]| -> std::result::Result<Option<i64>, String> {
+        match keys.iter().find_map(|k| v.get(*k).filter(|x| !x.is_null()).map(|x| (*k, x))) {
+            None => Ok(None),
+            Some((k, x)) => x.as_i64().map(Some).ok_or_else(|| format!("`{k}` must be an integer")),
+        }
+    };
+    let ranged = |keys: &[&str], lo: i64, hi: i64, default: Option<i64>| -> std::result::Result<i64, String> {
+        match int(keys)? {
+            Some(x) if (lo..=hi).contains(&x) => Ok(x),
+            Some(x) => Err(format!("`{}` {x} is outside {lo}..={hi}", keys[0])),
+            None => default.ok_or_else(|| format!("`{}` required", keys[0])),
+        }
+    };
+    Ok(Note {
+        pitch: ranged(&["pitch"], 0, 127, None)? as u8,
+        velocity: ranged(&["velocity"], 1, 127, Some(100))? as u8,
+        release_velocity: 64,
+        channel: ranged(&["channel"], 0, 15, Some(0))? as u8,
+        start: ranged(&["start_ticks", "start"], 0, i64::MAX, None)?,
+        length: ranged(&["length_ticks", "length"], 1, i64::MAX, Some(TICKS_PER_QUARTER / 2))?,
+    })
+}
+
+fn notes_add(e: &mut Engine, p: &Value) -> Result<Value> {
+    let id = clip_id(p, "midi.notes_add")?;
+    let added = parse_notes("midi.notes_add", p)?;
+    let seq = seq_mut(e, id, "midi.notes_add")?;
+    seq.notes.extend_from_slice(&added);
+    seq.sort();
+    // Where the added notes ended up after sorting, as midi.notes indexes them.
+    let mut taken = vec![false; seq.notes.len()];
+    let mut indices = Vec::with_capacity(added.len());
+    for a in &added {
+        if let Some(j) = seq.notes.iter().enumerate().position(|(j, n)| !taken[j] && n == a) {
+            taken[j] = true;
+            indices.push(j);
+        }
+    }
+    indices.sort_unstable();
+    Ok(json!({"added": added.len(), "notes": seq.notes.len(), "indices": indices}))
 }
 
 fn note_add(e: &mut Engine, p: &Value) -> Result<Value> {
@@ -231,6 +335,52 @@ mod tests {
         assert_eq!(r["indices"], json!([1]));
         let notes = e.execute("midi.notes", &json!({"clip": clip})).unwrap();
         assert_eq!(notes["notes"][1]["start"], 720);
+    }
+
+    #[test]
+    fn notes_add_is_one_undo_step() {
+        let mut e = Engine::default();
+        let t = e.session_mut().add_track(TrackKind::Instrument, ChannelFormat::Stereo, Some("Keys"));
+        let clip = e.execute("midi.new_clip", &json!({"track": t.0})).unwrap()["clip"].as_u64().unwrap();
+        let chord: Vec<Value> = (0..36).map(|i| json!({"pitch": 36 + i, "start_ticks": 0, "length_ticks": 1920})).collect();
+        let steps = e.undo_history().len();
+        let r = e.execute("midi.notes_add", &json!({"clip": clip, "notes": chord})).unwrap();
+        assert_eq!(r["added"], 36);
+        assert_eq!(e.undo_history().len(), steps + 1);
+        let n = e.execute("midi.notes", &json!({"clip": clip})).unwrap();
+        assert_eq!(n["notes"].as_array().map(Vec::len), Some(36));
+        e.execute("edit.undo", &json!({})).unwrap();
+        let n = e.execute("midi.notes", &json!({"clip": clip})).unwrap();
+        assert_eq!(n["notes"].as_array().map(Vec::len), Some(0));
+    }
+
+    #[test]
+    fn a_bad_note_adds_none_and_names_its_index() {
+        let mut e = Engine::default();
+        let t = e.session_mut().add_track(TrackKind::Instrument, ChannelFormat::Stereo, Some("Keys"));
+        let clip = e.execute("midi.new_clip", &json!({"track": t.0})).unwrap()["clip"].as_u64().unwrap();
+        let notes = json!([{"pitch": 60, "start_ticks": 0}, {"pitch": 64, "start_ticks": 0}, {"pitch": 200, "start_ticks": 0}]);
+        let err = e.execute("midi.notes_add", &json!({"clip": clip, "notes": notes})).unwrap_err().to_string();
+        assert!(err.contains("notes[2]"), "{err}");
+        let n = e.execute("midi.notes", &json!({"clip": clip})).unwrap();
+        assert_eq!(n["notes"].as_array().map(Vec::len), Some(0));
+        let clips = |e: &Engine| e.session().tracks.iter().map(|t| t.clips().len()).sum::<usize>();
+        let before = clips(&e);
+        let err = e.execute("midi.new_clip", &json!({"track": t.0, "notes": [{"pitch": 60}]})).unwrap_err().to_string();
+        assert!(err.contains("notes[0]"), "{err}");
+        assert_eq!(clips(&e), before);
+    }
+
+    #[test]
+    fn new_clip_takes_notes_in_either_spelling() {
+        let mut e = Engine::default();
+        let t = e.session_mut().add_track(TrackKind::Instrument, ChannelFormat::Stereo, Some("Keys"));
+        let notes = json!([{"pitch": 67, "start_ticks": 960}, {"pitch": 60, "start": 0, "length": 960, "velocity": 90, "channel": 1}]);
+        let r = e.execute("midi.new_clip", &json!({"track": t.0, "notes": notes})).unwrap();
+        let n = e.execute("midi.notes", &json!({"clip": r["clip"]})).unwrap();
+        assert_eq!(n["notes"].as_array().map(Vec::len), Some(2));
+        assert!(n["notes"][0]["start"].as_i64() < n["notes"][1]["start"].as_i64(), "sorted by start");
+        assert_eq!(n["notes"][0]["channel"], 1);
     }
 
     #[test]
