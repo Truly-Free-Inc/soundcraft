@@ -35,6 +35,8 @@ pub fn start() {
             log::error!("missing <canvas id=\"{CANVAS_ID}\">");
             return;
         };
+        // A page hosting the app opens files in it and stores its saves (`crate::host`).
+        let hosted = crate::host::connect(&canvas);
         let mut options = eframe::WebOptions::default();
         if query().contains("webgl")
             && let eframe::egui_wgpu::WgpuSetup::CreateNew(create) = &mut options.wgpu_options.wgpu_setup
@@ -53,10 +55,17 @@ pub fn start() {
                     let engine = if query().contains("empty") { Engine::default() } else { soundcraft_engine::demo::demo_engine() };
                     let player = soundcraft_playback::Player::new(Arc::new(engine.session().clone()));
                     let app = SoundApp::new(engine, Some(player), Services::default()).with_control(crate::api::install(cc.egui_ctx.clone()));
+                    crate::host::set_context(cc.egui_ctx.clone());
                     Ok(Box::new(WebShell { app, inbox: Rc::default(), samples: Rc::default() }))
                 }),
             )
             .await;
+        if hosted {
+            match &result {
+                Ok(()) => crate::host::post_ready(),
+                Err(e) => crate::host::post_failed(&format!("SoundCraft failed to start: {e:?}")),
+            }
+        }
         if let Some(el) = document.get_element_by_id(LOADING_ID) {
             match result {
                 Ok(()) => el.remove(),
@@ -183,7 +192,9 @@ impl WebShell {
         }
     }
 
-    fn handle(&mut self, purpose: Purpose, name: String, bytes: Vec<u8>) {
+    /// Open or import a file read from the browser; `from_host` when the hosting page sent it, which hears of
+    /// a failed import.
+    fn handle(&mut self, purpose: Purpose, name: String, bytes: Vec<u8>, from_host: bool) {
         let _language = localization::enter(self.app.ui.language);
         let e = &mut self.app.engine;
         let at = e.session().edit.selection.start.max(0);
@@ -206,7 +217,12 @@ impl WebShell {
                 })
             }
         };
-        self.app.ui.status = result.unwrap_or_else(|err| err.to_string());
+        self.app.ui.status = result.unwrap_or_else(|err| {
+            if from_host {
+                crate::host::post_failed(&format!("soundcraft:open {name}: {err}"));
+            }
+            err.to_string()
+        });
     }
 }
 
@@ -216,13 +232,18 @@ impl eframe::App for WebShell {
         self.take_path_prompt(ctx);
         let pending = std::mem::take(&mut *self.inbox.borrow_mut());
         for (purpose, name, bytes) in pending {
-            self.handle(purpose, name, bytes);
+            self.handle(purpose, name, bytes, false);
+        }
+        for (name, bytes) in crate::host::take_opened() {
+            self.handle(Purpose::of(&name), name, bytes, true);
         }
         let samples = std::mem::take(&mut *self.samples.borrow_mut());
         for (read, bytes) in samples {
             self.app.load_sample_bytes(&read, bytes);
         }
+        crate::host::begin_frame(&self.app.engine);
         self.app.logic(ctx);
+        crate::host::end_frame(&self.app.engine);
         // A prompt opened during this frame becomes a picker on the next one.
         self.take_path_prompt(ctx);
         self.app.close_path(ctx);
@@ -240,9 +261,12 @@ impl eframe::App for WebShell {
     }
 }
 
-/// Hand a saved or exported file to the person as a download named `name` (the engine's delivery
-/// hook on the web).
+/// Hand a saved or exported file to the page hosting the app (`crate::host`), else to the person as a
+/// download named `name` (the engine's delivery hook on the web).
 fn download(name: &str, bytes: &[u8]) -> Result<(), String> {
+    if let Some(posted) = crate::host::deliver(name, bytes) {
+        return posted;
+    }
     let _language = localization::enter(browser_language());
     let js = |e: wasm_bindgen::JsValue| localized_format!("Download failed: {}", format!("{e:?}"));
     let window = web_sys::window().ok_or("no window")?;

@@ -15,12 +15,17 @@
 //! - browsers only start audio after a user gesture, so the first click may be needed before
 //!   playback is heard.
 //!
+//! Hosted (`?host=parent` in an `<iframe>`, or `data-host="page"` on the canvas), a page opens files
+//! in the app, stores its saves and exports, and hears its unsaved-changes state (`host`).
+//!
 //! URL query flags: `?webgl` forces the WebGL2 backend instead of WebGPU; `?empty` starts with an
 //! empty session instead of the demo.
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 #[cfg(target_arch = "wasm32")]
 mod api;
+#[cfg(target_arch = "wasm32")]
+mod host;
 #[cfg(target_arch = "wasm32")]
 mod web;
 
