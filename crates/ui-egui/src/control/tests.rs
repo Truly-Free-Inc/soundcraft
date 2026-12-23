@@ -945,7 +945,7 @@ fn an_analysis_job_answers_later_while_other_requests_are_answered() {
     tx.send(analyze).unwrap();
     let _ = frame(&mut app, &ctx, raw_input(800.0, 600.0, 8192));
     assert!(analysis.try_recv().is_err(), "a long analysis does not finish in one frame");
-    let (list, listed) = ControlRequest::new("engine.commands", json!({"filter": "audio."}));
+    let (list, listed) = ControlRequest::new("session.inspect", json!({}));
     tx.send(list).unwrap();
     let _ = frame(&mut app, &ctx, raw_input(800.0, 600.0, 8192));
     assert!(listed.try_recv().is_ok_and(|v| v["ok"] == true), "other requests are answered while it runs");
