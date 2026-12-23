@@ -107,6 +107,8 @@ struct Build {
     center: Option<f32>,
     /// `<target>_curveccN` values, matched to their modulation at the end.
     curves: Vec<(ModTarget, u8, u8)>,
+    /// Controller conditions or modulations past what a region keeps.
+    dropped: bool,
 }
 
 fn mod_target(name: &str) -> Option<ModTarget> {
@@ -282,6 +284,8 @@ impl Build {
             m.amount = amount;
         } else if self.r.mods.len() < MAX_MODS {
             self.r.mods.push(CcMod { target, cc, amount, curve: 0 });
+        } else {
+            self.dropped = true;
         }
         true
     }
@@ -289,12 +293,15 @@ impl Build {
     fn cc_opcode(&mut self, name: &str, value: &str, p: &mut Parsed) -> bool {
         let n = |prefix: &str| name.strip_prefix(prefix).and_then(|n| n.parse::<u8>().ok()).filter(|n| *n < 128);
         let v = num(value).map_or(0, |v| u7(v.round() as i32));
-        let set = |list: &mut Vec<CcRange>, cc: u8, lo: Option<u8>, hi: Option<u8>| {
+        let mut set = |cc: u8, lo: Option<u8>, hi: Option<u8>| {
+            let list = &mut self.r.conditions;
             if let Some(c) = list.iter_mut().find(|c| c.cc == cc) {
                 c.lo = lo.unwrap_or(c.lo);
                 c.hi = hi.unwrap_or(c.hi);
             } else if list.len() < MAX_CONDITIONS {
                 list.push(CcRange { cc, lo: lo.unwrap_or(0), hi: hi.unwrap_or(127) });
+            } else {
+                self.dropped = true;
             }
         };
         if let Some(cc) = n("on_locc").or_else(|| n("on_hicc")) {
@@ -302,9 +309,9 @@ impl Build {
             on.cc = cc;
             if name.starts_with("on_lo") { on.lo = v } else { on.hi = v }
         } else if let Some(cc) = n("locc") {
-            set(&mut self.r.conditions, cc, Some(v), None);
+            set(cc, Some(v), None);
         } else if let Some(cc) = n("hicc") {
-            set(&mut self.r.conditions, cc, None, Some(v));
+            set(cc, None, Some(v));
         } else if name == "sw_lokey" || name == "sw_hikey" || name == "sw_default" {
             if let Some(k) = key(value).filter(|k| *k >= 0).map(u7) {
                 match name {
@@ -341,6 +348,7 @@ pub(crate) fn compile(ops: &[(&str, &str)], control: &Control, p: &mut Parsed) -
         hikey: 127,
         center: None,
         curves: Vec::new(),
+        dropped: false,
     };
     for &(name, value) in ops {
         if name == "sample" {
@@ -359,6 +367,9 @@ pub(crate) fn compile(ops: &[(&str, &str)], control: &Control, p: &mut Parsed) -
         if !known {
             p.warnings.ignore(name);
         }
+    }
+    if b.dropped {
+        p.warnings.ignore(&format!("controller conditions past {MAX_CONDITIONS} or modulations past {MAX_MODS} in one region"));
     }
     let sample = b.spec_sample?;
     if sample.starts_with('*') {

@@ -15,8 +15,10 @@ const ZIP_LIMITS: craft_zip::Limits = craft_zip::Limits { max_entries: 100_000, 
 pub(crate) const MAX_FILE: u64 = 512 << 20;
 /// Largest `.sfz` or included text.
 const MAX_TEXT: u64 = 16 << 20;
-/// Archives kept at once; importing another forgets the oldest.
+/// Archives kept at once, and most bytes they may hold together: importing another forgets the
+/// oldest until both hold (the newest is always kept).
 const MAX_KEPT: usize = 8;
+const MAX_KEPT_BYTES: u64 = 1 << 30;
 
 enum Kind {
     Zip(craft_zip::Archive<'static>),
@@ -51,7 +53,7 @@ impl Archives {
         self.next += 1;
         let (kind, files) = kind_files;
         self.list.push(SfzArchive { id: self.next, name: name.to_string(), bytes, kind: kind.0, files });
-        while self.list.len() > MAX_KEPT {
+        while self.list.len() > 1 && (self.list.len() > MAX_KEPT || self.list.iter().map(|a| a.bytes).sum::<u64>() > MAX_KEPT_BYTES) {
             self.list.remove(0);
         }
         self.next

@@ -343,3 +343,52 @@ fn play_pack_instrument(e: &mut Engine, asset: &Value, sfz: &str, pack: &str) {
     );
     assert!(level > 1e-4, "{pack} {sfz}: key {key} is silent");
 }
+
+/// `wav` with a `smpl` chunk naming one forward loop over frames `start..=end`.
+fn with_smpl_loop(mut wav: Vec<u8>, start: u32, end: u32) -> Vec<u8> {
+    let mut body = vec![0u8; 36];
+    body[28..32].copy_from_slice(&1u32.to_le_bytes());
+    for v in [0u32, 0, start, end, 0, 0] {
+        body.extend_from_slice(&v.to_le_bytes());
+    }
+    wav.extend_from_slice(b"smpl");
+    wav.extend_from_slice(&(body.len() as u32).to_le_bytes());
+    wav.extend_from_slice(&body);
+    let riff = (wav.len() - 8) as u32;
+    wav[4..8].copy_from_slice(&riff.to_le_bytes());
+    wav
+}
+
+#[test]
+fn a_loop_written_in_the_wav_file_holds_a_note() {
+    let wav = tone(LOOP_HZ, 44_100, 0.2, false, EncodeFormat::Wav);
+    let mut w = craft_zip::Writer::new();
+    w.add("looped.sfz", b"<region> sample=held.wav key=60\n<region> sample=plain.wav key=62", craft_zip::Compression::Deflated).unwrap();
+    w.add("held.wav", &with_smpl_loop(wav.clone(), 4400, 8799), craft_zip::Compression::Deflated).unwrap();
+    w.add("plain.wav", &wav, craft_zip::Compression::Deflated).unwrap();
+    let mut e = Engine::default();
+    let a = crate::io::import_sfz_zip(&mut e, "looped.zip", w.finish().unwrap()).unwrap();
+    let t = instrument_track(&mut e);
+    e.execute("sfz.load", &json!({"track": t.0, "asset": a["asset"]})).unwrap();
+    add_notes(&mut e, t, &[(60, 100, 0, 4), (62, 100, 6, 4)]);
+    let out = render(&e, 10 * Q);
+    let late = &out[0][3 * Q..4 * Q - 2400];
+    assert!(rms(late) > 0.1 && near(pitch(late), LOOP_HZ), "the file's own loop holds the note: rms {}", rms(late));
+    assert!(rms(&out[0][9 * Q..10 * Q - 2400]) < 1e-3, "the same sample without a smpl loop has ended by then");
+}
+
+#[test]
+fn an_sfz_instrument_survives_a_browser_bundle() {
+    let mut e = Engine::default();
+    let (t, _) = loaded(&mut e);
+    add_notes(&mut e, t, &[(66, 40, 0, 1)]);
+    let before = render(&e, 2 * Q);
+    let (bytes, _) = crate::io::session_bundle(e.session()).unwrap();
+    let mut e2 = Engine::default();
+    let missing = crate::io::open_session_bytes(&mut e2, "song.scraftz", &bytes).unwrap();
+    assert!(missing.is_empty(), "{missing:?}");
+    let after = render(&e2, 2 * Q);
+    assert!(near(pitch_at(&after, 0), 300.0));
+    let diff = before[0].iter().zip(&after[0]).fold(0.0f32, |m, (a, b)| m.max((a - b).abs()));
+    assert!(diff < 1e-3, "same audio from the bundle: {diff}");
+}

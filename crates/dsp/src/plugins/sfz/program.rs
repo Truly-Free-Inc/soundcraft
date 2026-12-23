@@ -159,7 +159,7 @@ pub const MAX_CURVE_POINTS: usize = 128;
 pub const MAX_CURVES: usize = 256;
 
 /// Most controller modulations a region keeps.
-pub const MAX_MODS: usize = 8;
+pub const MAX_MODS: usize = 16;
 
 /// Amplitude envelope, in seconds (sustain 0..=1).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -179,7 +179,7 @@ impl Default for Envelope {
 }
 
 /// Most controller conditions a region keeps.
-pub const MAX_CONDITIONS: usize = 4;
+pub const MAX_CONDITIONS: usize = 8;
 
 /// One region. Frame values count frames of the packed audio, at its rate.
 #[derive(Debug, Clone, PartialEq)]
