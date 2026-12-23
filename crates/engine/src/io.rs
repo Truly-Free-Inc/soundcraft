@@ -209,6 +209,13 @@ pub fn file_found(path: impl AsRef<Path>) -> bool {
     crate::file_access::check_read(path).is_ok() && path.is_file()
 }
 
+/// The size of the file at `path` inside the read root, if there is one.
+pub(crate) fn file_len(path: impl AsRef<Path>) -> Option<u64> {
+    let path = path.as_ref();
+    crate::file_access::check_read(path).ok()?;
+    std::fs::metadata(path).ok().filter(std::fs::Metadata::is_file).map(|m| m.len())
+}
+
 /// The file a path stored in the session file `session` refers to, or why it is not opened.
 ///
 /// Every path a session names (audio sources, movies) goes through here before it reaches the

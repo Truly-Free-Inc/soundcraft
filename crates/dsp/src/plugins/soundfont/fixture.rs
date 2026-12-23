@@ -13,7 +13,11 @@ const CYCLE: usize = 100;
 pub fn tiny() -> Vec<u8> {
     let sine: Vec<i16> = (0..CYCLE * 100).map(|i| (12_000.0 * (std::f32::consts::TAU * i as f32 / CYCLE as f32).sin()) as i16).collect();
     let square: Vec<i16> = (0..CYCLE * 100).map(|i| if i % CYCLE < CYCLE / 2 { 8_000 } else { -8_000 }).collect();
-    build("Tiny Test Font", &[("Sine", &sine, CYCLE * 3, 69), ("Square", &square, CYCLE * 3, 69)], &[("Test Sine", 0, 0, 0), ("Test Square", 0, 1, 1), ("Test Kit", 128, 0, 1)])
+    build(
+        "Tiny Test Font",
+        &[("Sine", &sine, CYCLE * 3, 69), ("Square", &square, CYCLE * 3, 69)],
+        &[("Test Sine", 0, 0, 0), ("Test Square", 0, 1, 1), ("Test Kit", 128, 0, 1)],
+    )
 }
 
 /// A font of about `bytes` bytes: one looped sine preset whose sample fills the rest.

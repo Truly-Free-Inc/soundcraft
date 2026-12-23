@@ -42,10 +42,10 @@ fn used(s: &Session) -> Vec<(String, Arc<Font>)> {
 pub(crate) fn write_beside(s: &Session, dir: &Path) -> Result<()> {
     for (rel, font) in used(s) {
         let path = dir.join(&rel);
-        if std::fs::metadata(&path).is_ok_and(|m| m.len() == font.bytes.len() as u64) {
+        if crate::io::file_len(&path) == Some(font.bytes.len() as u64) {
             continue;
         }
-        std::fs::create_dir_all(dir.join(DIR)).map_err(|err| EngineError::Io(format!("{}: {err}", dir.join(DIR).display())))?;
+        crate::io::make_dir(dir.join(DIR))?;
         crate::io::replace_file(&path.with_extension("sf2.tmp"), &path, &font.bytes)?;
     }
     Ok(())
