@@ -49,6 +49,9 @@ const AGENT_ONLY: &[&str] = &[
     "soundfont.import",
     "soundfont.load",
     "soundfont.set_preset",
+    "wavetable.capture",
+    "wavetable.from_harmonics",
+    "wavetable.set",
 ];
 
 fn ui_source() -> String {

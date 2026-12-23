@@ -510,7 +510,7 @@ fn import_session_data(e: &mut Engine, p: &Value) -> Result<Value> {
         match crate::io::stored_path(&src.path, Path::new(&path)) {
             Ok(abs) => {
                 ns.path = abs.to_string_lossy().into_owned();
-                match crate::io::decode_file(&mut files, &abs, sr) {
+                match crate::io::decode_file(&mut files, &abs, sr, crate::cmd::wavetable::is_table(src)) {
                     Ok(audio) => {
                         ns.frames = audio.buffer.frames() as u64;
                         ns.sample_rate = sr;

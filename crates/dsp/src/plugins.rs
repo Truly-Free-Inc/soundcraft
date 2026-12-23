@@ -17,6 +17,7 @@ pub mod soundfont;
 pub mod strip;
 pub mod synth;
 pub mod utility;
+pub mod wavetable;
 
 use crate::{Plugin, PluginInfo};
 
@@ -57,6 +58,7 @@ pub(crate) static REGISTRY: &[&PluginInfo] = &[
     &sampler::SAMPLER_INFO,
     &soundfont::SOUNDFONT_INFO,
     &fm::FM_INFO,
+    &wavetable::WAVETABLE_INFO,
 ];
 
 /// Constructs an (unprepared) plugin by id.
@@ -97,6 +99,7 @@ pub(crate) fn instantiate(id: &str) -> Option<Box<dyn Plugin>> {
         "sampler" => Box::new(sampler::Sampler::new()),
         "soundfont" => Box::new(soundfont::SoundFontPlayer::new()),
         "fm_synth" => Box::new(fm::FmSynth::new()),
+        "wavetable_synth" => Box::new(wavetable::WavetableSynth::new()),
         _ => return None,
     })
 }

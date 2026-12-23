@@ -51,7 +51,9 @@ pub(crate) fn open_session_linked(e: &mut Engine, path: &Path, links: &Path) -> 
     let mut files = DecodedFiles::new();
     for src in &s.sources {
         let decoded =
-            stored_path(&src.path, links).map_err(|why| format!("{}: {why}", src.path)).and_then(|p| decode_file(&mut files, &p, s.sample_rate.hz()));
+            stored_path(&src.path, links).map_err(|why| format!("{}: {why}", src.path)).and_then(|p| {
+                decode_file(&mut files, &p, s.sample_rate.hz(), crate::cmd::wavetable::is_table(src))
+            });
         match decoded {
             Ok(audio) => s.pool.insert(src.id, audio),
             Err(err) => missing.push(err),
@@ -71,25 +73,26 @@ pub(crate) fn open_session_linked(e: &mut Engine, path: &Path, links: &Path) -> 
     Ok(missing)
 }
 
-/// Decode one source's audio file at the session rate.
-pub(super) fn decode_source(bytes: &[u8], ext: Option<&str>, rate: u32) -> std::result::Result<Arc<SourceAudio>, String> {
+/// Decode one source's audio file at the session rate, or as stored when `keep_rate` (a made
+/// wavetable: its samples are a table, not sound, and resampling would corrupt it).
+pub(super) fn decode_source(bytes: &[u8], ext: Option<&str>, rate: u32, keep_rate: bool) -> std::result::Result<Arc<SourceAudio>, String> {
     let (_, buf) = craft_audio::decode(bytes, ext).map_err(|err| err.to_string())?;
-    let buf = at_rate(buf, rate, MAX_IMPORT_SAMPLES).map_err(|e| e.message("too large to load"))?;
+    let buf = if keep_rate { buf } else { at_rate(buf, rate, MAX_IMPORT_SAMPLES).map_err(|e| e.message("too large to load"))? };
     Ok(Arc::new(SourceAudio::new(buf)))
 }
 
 pub(crate) type DecodedFiles = std::collections::HashMap<PathBuf, std::result::Result<Arc<SourceAudio>, String>>;
 
-/// The audio of the file at `p` at `rate`, decoded the first time it is asked for. The error
-/// names the file.
+/// The audio of the file at `p` at `rate` (as stored when `keep_rate`), decoded the first time it
+/// is asked for. The error names the file.
 /// A file named in a session is hostile input too: a path that leaves the read root is not read.
-pub(crate) fn decode_file(files: &mut DecodedFiles, p: &Path, rate: u32) -> std::result::Result<Arc<SourceAudio>, String> {
+pub(crate) fn decode_file(files: &mut DecodedFiles, p: &Path, rate: u32, keep_rate: bool) -> std::result::Result<Arc<SourceAudio>, String> {
     crate::file_access::check_read(p)?;
     files
         .entry(file_key(p))
         .or_insert_with(|| {
             let bytes = read_file(p).map_err(|_| p.display().to_string())?;
-            decode_source(&bytes, p.extension().and_then(OsStr::to_str), rate).map_err(|err| format!("{}: {err}", p.display()))
+            decode_source(&bytes, p.extension().and_then(OsStr::to_str), rate, keep_rate).map_err(|err| format!("{}: {err}", p.display()))
         })
         .clone()
 }

@@ -3,6 +3,7 @@
 
 mod chains;
 mod edm;
+mod wavetable;
 
 pub use chains::{Chain, ChainLink, insert_chains};
 
@@ -200,6 +201,7 @@ pub fn factory_presets(plugin: &str) -> &'static [Preset] {
         "sampler" => &SAMPLER,
         "soundfont" => &SOUNDFONT,
         "fm_synth" => &crate::plugins::fm::PRESETS,
+        "wavetable_synth" => &wavetable::WAVETABLE,
         _ => &[],
     }
 }
