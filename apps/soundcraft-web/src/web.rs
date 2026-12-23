@@ -269,7 +269,7 @@ impl WebShell {
             }
             Purpose::Midi => {
                 let before = e.session_arc();
-                io::import_midi_bytes(e, &bytes, at, true).map(|_| {
+                io::import_midi_bytes(e, &bytes, at, false).map(|_| {
                     e.push_undo(localization::text("Import MIDI"), before);
                     localized_format!("Imported {name}", name = name)
                 })

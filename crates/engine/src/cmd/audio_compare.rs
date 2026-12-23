@@ -2,7 +2,7 @@
 //! reference recording, bar by bar, with the numbers an agent iterates on and a side-by-side
 //! piano roll. Offline and read-only.
 use super::audio_view::lines;
-use super::perception::{self, Features, Grid, Layer, Signal, bar_sample, bass_at, chroma_of, grid, level_db, ms, notes_in, round2, signal};
+use super::perception::{self, Features, Grid, Layer, Signal, bar_sample, bass_at, chroma_of, grid, level_db, ms, notes_in, signal};
 use super::perception_draw::{self as draw, Canvas, Keys, ROLL_LEFT, Rect};
 use super::preview::base64;
 use super::{CommandSpec, always, bad, str_param};
@@ -339,21 +339,26 @@ fn parts(b: &BarResult) -> [(&'static str, f32); 5] {
 
 fn bar_json(b: &BarResult, r0: f64, c0: f64) -> Value {
     let lanes: serde_json::Map<String, Value> =
-        Lane::ALL.iter().zip(&b.onsets).map(|(l, (f, pr, pc))| (l.name().to_string(), json!({"f": round2(*f), "ref": pr, "cand": pc}))).collect();
+        Lane::ALL.iter().zip(&b.onsets).map(|(l, (f, pr, pc))| (l.name().to_string(), json!({"f": round3(*f), "ref": pr, "cand": pc}))).collect();
     let bands: serde_json::Map<String, Value> = BAND_NAMES.iter().zip(&b.band).map(|(n, d)| ((*n).to_string(), json!(round1(*d)))).collect();
     json!({
         "bar": b.bar,
         "candidateBar": b.cbar,
         "refSec": [ms(b.ref_span.0 + r0), ms(b.ref_span.1 + r0)],
         "candSec": [ms(b.cand_span.0 + c0), ms(b.cand_span.1 + c0)],
-        "chroma": round2(b.chroma),
+        "chroma": round3(b.chroma),
         "pitchClasses": {"ref": b.pcs.0, "cand": b.pcs.1},
-        "bass": {"agreement": round2(b.bass), "ref": b.bass_notes.0.map(note_name), "cand": b.bass_notes.1.map(note_name)},
+        "bass": {"agreement": round3(b.bass), "ref": b.bass_notes.0.map(note_name), "cand": b.bass_notes.1.map(note_name)},
         "onsets": lanes,
         "bandDb": bands,
         "loudnessDb": round1(b.loud),
-        "score": round2(b.score),
+        "score": round3(b.score),
     })
+}
+
+/// Scores keep three decimals, so a change under 0.01 still shows.
+fn round3(v: f32) -> f64 {
+    (f64::from(v) * 1000.0).round() / 1000.0
 }
 
 fn round1(v: f32) -> f64 {
@@ -371,13 +376,13 @@ fn overall(r: &[BarResult]) -> Value {
     let bands: serde_json::Map<String, Value> = BAND_NAMES.iter().enumerate().map(|(k, n)| ((*n).to_string(), json!(round1(band(k))))).collect();
     let scores: Vec<(&str, f32)> = (0..5).map(|k| (parts(&r[0])[k].0, mean(r.iter().map(|b| parts(b)[k].1)))).collect();
     json!({
-        "chroma": round2(mean(r.iter().map(|b| b.chroma))),
-        "bass": round2(mean(r.iter().map(|b| b.bass))),
-        "onsets": {"kick": round2(lane(0)), "snare": round2(lane(1)), "hat": round2(lane(2)), "mean": round2(mean((0..3).map(lane)))},
+        "chroma": round3(mean(r.iter().map(|b| b.chroma))),
+        "bass": round3(mean(r.iter().map(|b| b.bass))),
+        "onsets": {"kick": round3(lane(0)), "snare": round3(lane(1)), "hat": round3(lane(2)), "mean": round3(mean((0..3).map(lane)))},
         "bandDb": {"meanAbsPerBand": bands, "meanAbs": round1(mean((0..5).map(band)))},
         "loudnessDb": {"mean": round1(mean(r.iter().map(|b| b.loud))), "meanAbs": round1(mean(r.iter().map(|b| b.loud.abs())))},
-        "scores": scores.iter().map(|(n, s)| ((*n).to_string(), json!(round2(*s)))).collect::<serde_json::Map<String, Value>>(),
-        "score": round2(mean(r.iter().map(|b| b.score))),
+        "scores": scores.iter().map(|(n, s)| ((*n).to_string(), json!(round3(*s)))).collect::<serde_json::Map<String, Value>>(),
+        "score": round3(mean(r.iter().map(|b| b.score))),
     })
 }
 
@@ -418,7 +423,7 @@ fn worst(r: &[BarResult]) -> Value {
             .map(|i| {
                 let b = &r[*i];
                 let why = reasons(b);
-                json!({"bar": b.bar, "score": round2(b.score), "reason": why.first().cloned().unwrap_or_else(|| format!("bar {}: small differences across measures", b.bar)), "reasons": why})
+                json!({"bar": b.bar, "score": round3(b.score), "reason": why.first().cloned().unwrap_or_else(|| format!("bar {}: small differences across measures", b.bar)), "reasons": why})
             })
             .collect::<Vec<_>>()
     )

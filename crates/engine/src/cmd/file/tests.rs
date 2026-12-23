@@ -495,3 +495,39 @@ fn new_sessions_are_blank_unless_the_demo_is_asked_for() {
     assert!(e.session().tracks.len() > blank);
     assert!(e.execute("session.new", &serde_json::json!({"template": "starter"})).is_err());
 }
+
+/// Importing a MIDI file adds its tracks and keeps the session's tempo and meter; `tempo_map: true` takes the file's.
+#[test]
+fn import_midi_keeps_the_session_tempo() {
+    let dir = std::env::temp_dir().join(format!("sc-import-midi-tempo-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let note = soundcraft_midi::Note { pitch: 60, velocity: 100, release_velocity: 64, channel: 0, start: 0, length: 960 };
+    let smf = soundcraft_midi::Smf {
+        tracks: vec![soundcraft_midi::SmfTrack {
+            name: "Keys".into(),
+            sequence: soundcraft_midi::Sequence { notes: vec![note], ..Default::default() },
+        }],
+        tempos: vec![(0, 120.0)],
+        meters: vec![(0, 3, 4)],
+        ..Default::default()
+    };
+    let path = dir.join("keys.mid");
+    std::fs::write(&path, soundcraft_midi::write_smf(&smf).unwrap()).unwrap();
+    let path = path.to_string_lossy().into_owned();
+
+    let mut e = Engine::default();
+    e.session_mut().tempo.set_tempo(0, 128.0).unwrap();
+    let r = e.execute("file.import_midi", &json!({"path": path})).unwrap();
+    assert_eq!(r["tracks"].as_array().map(Vec::len), Some(1), "{r}");
+    let s = e.session();
+    assert_eq!(s.tracks.len(), 1);
+    assert_eq!(s.tempo.tempos().len(), 1);
+    assert_eq!(s.tempo.tempo_at_tick(0), 128.0);
+    assert_eq!(s.tempo.meters()[0].numerator, 4);
+
+    e.execute("file.import_midi", &json!({"path": path, "tempo_map": true})).unwrap();
+    assert_eq!(e.session().tempo.tempo_at_tick(0), 120.0);
+    assert_eq!(e.session().tempo.meters()[0].numerator, 3);
+    let _ = std::fs::remove_dir_all(dir);
+}

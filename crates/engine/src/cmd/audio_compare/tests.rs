@@ -412,3 +412,12 @@ fn one_rendered_part_scores_against_its_stem() {
     assert!(part["bass"].as_f64().unwrap() >= 0.8, "the bass part matches its stem: {part}");
     assert!(part["score"].as_f64().unwrap() > mix["score"].as_f64().unwrap(), "the part alone scores above the whole mix");
 }
+
+/// Scores keep three decimals: two candidates 0.004 apart no longer report the same score.
+#[test]
+fn scores_keep_three_decimals() {
+    assert_eq!(super::round3(0.9876), 0.988);
+    assert_eq!(super::round3(0.7214), 0.721);
+    assert_ne!(super::round3(0.712), super::round3(0.716));
+    assert_eq!(super::round3(1.0), 1.0);
+}

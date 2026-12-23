@@ -68,13 +68,15 @@ pub fn specs() -> Vec<CommandSpec> {
             always,
             import_audio
         ),
-        cmd!("file.import_midi", "MIDI...", ["File", "Import"], Some("Cmd+Alt+I"), "{path, at?}", always, |e, p| {
-            let path = str_param(p, "path").ok_or_else(|| bad("file.import_midi", "`path` required"))?.to_string();
-            let at = position_param(e, "file.import_midi", p, "at")?.unwrap_or(0);
-            let bytes = crate::io::read_file(&path)?;
-            let tracks = crate::io::import_midi_bytes(e, &bytes, at, bool_or(p, "tempo_map", true))?;
-            Ok(json!({"tracks": tracks}))
-        }),
+        cmd!(
+            "file.import_midi",
+            "MIDI...",
+            ["File", "Import"],
+            Some("Cmd+Alt+I"),
+            "{path, at?, tempo_map?: false} — new tracks with the file's notes; the session keeps its tempo and meter unless `tempo_map` is true",
+            always,
+            import_midi
+        ),
         cmd!(
             "file.import_video",
             "Video...",
@@ -235,6 +237,15 @@ fn new_session(e: &mut Engine, p: &Value) -> Result<Value> {
     e.replace_session(s);
     e.path = None;
     Ok(json!({"name": e.session().name, "sample_rate": e.session().sample_rate.hz()}))
+}
+
+/// A MIDI file imported into the open session adds tracks and keeps the session's tempo; only `tempo_map: true` takes the file's.
+fn import_midi(e: &mut Engine, p: &Value) -> Result<Value> {
+    let path = str_param(p, "path").ok_or_else(|| bad("file.import_midi", "`path` required"))?.to_string();
+    let at = position_param(e, "file.import_midi", p, "at")?.unwrap_or(0);
+    let bytes = crate::io::read_file(&path)?;
+    let tracks = crate::io::import_midi_bytes(e, &bytes, at, bool_or(p, "tempo_map", false))?;
+    Ok(json!({"tracks": tracks}))
 }
 
 fn import_audio(e: &mut Engine, p: &Value) -> Result<Value> {
