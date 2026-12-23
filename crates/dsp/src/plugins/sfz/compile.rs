@@ -1,7 +1,7 @@
 //! Opcodes to a [`Region`]: the opcodes the player supports, with SFZ's units and defaults.
 //! Anything else goes on the warning list.
 
-use super::parse::{Parsed, join};
+use super::parse::Parsed;
 use super::program::{CcMod, CcRange, FilterKind, LoopMode, MAX_CONDITIONS, MAX_MODS, ModTarget, OffMode, Region, Trigger};
 
 /// `<control>` settings that apply to the regions after them.
@@ -34,7 +34,8 @@ impl Control {
     }
 }
 
-/// A region as written: its sample path in the archive, and frame values (offset, loop, end) at
+/// A region as written: its sample path (relative to the `.sfz` file's folder until [`parse`]
+/// makes it relative to the archive root), and frame values (offset, loop, end) at
 /// the sample file's own rate, before the sample is found and packed.
 #[derive(Debug, Clone)]
 pub struct RegionSpec {
@@ -362,7 +363,8 @@ pub(crate) fn compile(ops: &[(&str, &str)], control: &Control, p: &mut Parsed) -
         p.warnings.ignore(&format!("sample={sample} (built-in generators are not played)"));
         return None;
     }
-    let path = join(&control.default_path.replace('\\', "/"), &sample)?;
+    let dir = control.default_path.replace('\\', "/");
+    let path = if dir.is_empty() { sample.replace('\\', "/") } else { format!("{dir}/{}", sample.replace('\\', "/")) };
     let mut r = b.r;
     r.vel_curve.sort_by_key(|p| p.0);
     for (target, cc, curve) in b.curves {

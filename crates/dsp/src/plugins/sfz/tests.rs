@@ -61,7 +61,8 @@ fn defines_and_includes_expand_in_order_mid_line() {
     ]);
     let p = parse(&files, "inst/main.sfz").unwrap();
     let samples: Vec<&str> = p.regions.iter().map(|r| r.sample.as_str()).collect();
-    assert_eq!(samples, ["Samples/Soft/C4p.wav", "Samples/Soft/D#4p.wav", "Samples/Soft/C4f.wav", "Samples/Soft/D#4f.wav", "Samples/Other/x.wav"]);
+    let want = ["Samples/Soft/C4p.wav", "Samples/Soft/D#4p.wav", "Samples/Soft/C4f.wav", "Samples/Soft/D#4f.wav", "Samples/Other/x.wav"];
+    assert_eq!(samples, want.map(|s| format!("inst/{s}")), "relative to the .sfz file's folder");
     let first = &p.regions[0].region;
     assert_eq!((first.lovel, first.hivel, first.lokey, first.hikey, first.keycenter), (1, 64, 60, 60, 60.0));
     assert!((first.gain - 10f32.powf(-3.0 / 20.0)).abs() < 1e-4, "<global> volume reaches the region");
@@ -278,4 +279,13 @@ fn curves_and_velocity_curves_draw_straight_lines_between_points() {
     assert!((velocity_curve(&v, 20) - 0.2).abs() < 1e-5, "from 0 at velocity 0");
     assert!((velocity_curve(&v, 70) - 0.65).abs() < 1e-5);
     assert!((velocity_curve(&v, 127) - 1.0).abs() < 1e-5, "to 1 at 127");
+}
+
+#[test]
+fn sample_paths_start_from_the_sfz_files_folder() {
+    let files = mem(&[("Programs/kit.sfz", "<control> default_path=..\\Samples\\\n<region> sample=kick.wav\n<region> sample=../../../outside.wav")]);
+    let p = parse(&files, "Programs/kit.sfz").unwrap();
+    let samples: Vec<&str> = p.regions.iter().map(|r| r.sample.as_str()).collect();
+    assert_eq!(samples, ["Samples/kick.wav"]);
+    assert!(p.warnings.lines().iter().any(|w| w.contains("outside the archive")));
 }

@@ -404,10 +404,27 @@ pub fn parse_text(text: &str, warnings: Warnings) -> Parsed {
     w.parsed
 }
 
-/// Reads the SFZ file at `path` from `files`: includes expanded, regions compiled. `None` when the
-/// file is not there.
+/// Reads the SFZ file at `path` from `files`: includes expanded, regions compiled, sample paths
+/// made relative to the archive root (a region whose sample climbs out of it is dropped). `None`
+/// when the file is not there.
 pub fn parse(files: &dyn SfzFiles, path: &str) -> Option<Parsed> {
     let mut w = Warnings::default();
     let text = expand(files, path, &mut w)?;
-    Some(parse_text(&text, w))
+    let mut parsed = parse_text(&text, w);
+    let dir = dir_of(path);
+    let mut outside = 0;
+    parsed.regions.retain_mut(|r| match join(dir, &r.sample) {
+        Some(p) => {
+            r.sample = p;
+            true
+        }
+        None => {
+            outside += 1;
+            false
+        }
+    });
+    if outside > 0 {
+        parsed.warnings.note(format!("{outside} regions name a sample outside the archive: left out"));
+    }
+    Some(parsed)
 }
