@@ -1,9 +1,8 @@
 //! SFZ instruments waiting to be loaded: a ZIP holding `.sfz` files and their samples (what the
-//! host imports), or a folder on disk. Kept by the engine, not the session: once an instrument
-//! is loaded its samples and mapping are in the session, so the archive is no longer needed.
+//! host imports). Kept by the engine, not the session: once an instrument is loaded its samples
+//! and mapping are in the session, so the archive is no longer needed.
 
 use std::cell::RefCell;
-use std::path::{Path, PathBuf};
 
 use soundcraft_dsp::plugins::sfz::parse::{SfzFiles, normalize};
 
@@ -20,17 +19,12 @@ const MAX_TEXT: u64 = 16 << 20;
 const MAX_KEPT: usize = 8;
 const MAX_KEPT_BYTES: u64 = 1 << 30;
 
-enum Kind {
-    Zip(craft_zip::Archive<'static>),
-    Folder(PathBuf),
-}
-
-/// One imported archive or folder.
+/// One imported archive.
 pub(crate) struct SfzArchive {
     pub(crate) id: u64,
     pub(crate) name: String,
     pub(crate) bytes: u64,
-    kind: Kind,
+    zip: craft_zip::Archive<'static>,
     /// Every file, normalised (`/`-separated), with the name to read it by.
     files: Vec<(String, String)>,
 }
@@ -49,10 +43,10 @@ impl std::fmt::Debug for Archives {
 }
 
 impl Archives {
-    pub(crate) fn add(&mut self, name: &str, bytes: u64, kind_files: (KindOf, Vec<(String, String)>)) -> u64 {
+    pub(crate) fn add(&mut self, name: &str, bytes: u64, opened: Opened) -> u64 {
         self.next += 1;
-        let (kind, files) = kind_files;
-        self.list.push(SfzArchive { id: self.next, name: name.to_string(), bytes, kind: kind.0, files });
+        let Opened { zip, files } = opened;
+        self.list.push(SfzArchive { id: self.next, name: name.to_string(), bytes, zip, files });
         while self.list.len() > 1 && (self.list.len() > MAX_KEPT || self.list.iter().map(|a| a.bytes).sum::<u64>() > MAX_KEPT_BYTES) {
             self.list.remove(0);
         }
@@ -73,11 +67,14 @@ impl Archives {
     }
 }
 
-/// A [`Kind`] made outside this module.
-pub(crate) struct KindOf(Kind);
+/// An opened ZIP and its file list, before it is kept.
+pub(crate) struct Opened {
+    zip: craft_zip::Archive<'static>,
+    pub(crate) files: Vec<(String, String)>,
+}
 
-/// Opens ZIP bytes: the archive and its file list. Refuses what is not a ZIP or holds no `.sfz`.
-pub(crate) fn open_zip(bytes: Vec<u8>) -> Result<(KindOf, Vec<(String, String)>)> {
+/// Opens ZIP bytes and lists their files. Refuses what is not a ZIP.
+pub(crate) fn open_zip(bytes: Vec<u8>) -> Result<Opened> {
     let mut zip = craft_zip::Archive::open_owned(bytes, ZIP_LIMITS).map_err(|e| EngineError::Io(e.to_string()))?;
     let mut files = Vec::new();
     for i in 0..zip.len() {
@@ -89,30 +86,7 @@ pub(crate) fn open_zip(bytes: Vec<u8>) -> Result<(KindOf, Vec<(String, String)>)
             files.push((n, name));
         }
     }
-    Ok((KindOf(Kind::Zip(zip)), files))
-}
-
-/// A folder's files, a few levels deep, for an instrument kept unzipped on disk.
-pub(crate) fn open_folder(root: &Path) -> Result<(KindOf, Vec<(String, String)>)> {
-    let root = std::fs::canonicalize(root).map_err(|e| EngineError::Io(format!("{}: {e}", root.display())))?;
-    let mut files = Vec::new();
-    let mut dirs = vec![(root.clone(), String::new(), 0)];
-    while let Some((dir, rel, depth)) = dirs.pop() {
-        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
-        for entry in entries.flatten().take(100_000) {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            let path = if rel.is_empty() { name.clone() } else { format!("{rel}/{name}") };
-            match entry.file_type() {
-                Ok(t) if t.is_dir() && depth < 6 => dirs.push((entry.path(), path, depth + 1)),
-                Ok(t) if t.is_file() => files.push((path.clone(), path)),
-                _ => {}
-            }
-            if files.len() >= 100_000 {
-                break;
-            }
-        }
-    }
-    Ok((KindOf(Kind::Folder(root)), files))
+    Ok(Opened { zip, files })
 }
 
 impl SfzArchive {
@@ -131,38 +105,22 @@ impl SfzArchive {
 
     /// The archive's files, read within one load's budget.
     pub(crate) fn reader(&self) -> Reader<'_> {
-        let zip = match &self.kind {
-            Kind::Zip(z) => Some(RefCell::new(z.clone())),
-            Kind::Folder(_) => None,
-        };
-        Reader { archive: self, zip }
+        Reader { archive: self, zip: RefCell::new(self.zip.clone()) }
     }
 }
 
-/// Reads one archive's files; a ZIP's reads share one budget.
+/// Reads one archive's files; the reads share one budget.
 pub(crate) struct Reader<'a> {
     archive: &'a SfzArchive,
-    zip: Option<RefCell<craft_zip::Archive<'static>>>,
+    zip: RefCell<craft_zip::Archive<'static>>,
 }
 
 impl Reader<'_> {
     /// The bytes of `path` (normalised, as the instrument names it), at most `max`.
     pub(crate) fn read(&self, path: &str, max: u64) -> Result<Vec<u8>> {
         let name = self.archive.locate(path).ok_or_else(|| EngineError::Io(format!("{path}: not in {}", self.archive.name)))?;
-        match (&self.archive.kind, &self.zip) {
-            (_, Some(zip)) => {
-                let read = zip.borrow_mut().read(name, max);
-                read.map_err(|e| EngineError::Io(e.to_string()))?.ok_or_else(|| EngineError::Io(format!("{path}: not in the archive")))
-            }
-            (Kind::Folder(root), None) => {
-                let bytes = crate::io::read_file_inside(&root.join(name), root)?;
-                if bytes.len() as u64 > max {
-                    return Err(EngineError::Io(format!("{path} is larger than {max} bytes")));
-                }
-                Ok(bytes)
-            }
-            (Kind::Zip(_), None) => Err(EngineError::Io(format!("{path}: the archive is not open"))),
-        }
+        let read = self.zip.borrow_mut().read(name, max);
+        read.map_err(|e| EngineError::Io(e.to_string()))?.ok_or_else(|| EngineError::Io(format!("{path}: not in the archive")))
     }
 }
 

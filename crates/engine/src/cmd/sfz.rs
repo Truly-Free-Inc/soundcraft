@@ -1,5 +1,5 @@
-//! SFZ instruments on instrument tracks: `sfz.import` takes a ZIP (an `.sfz` file and its
-//! samples) or an unzipped folder, `sfz.instruments` lists what was imported, `sfz.load` makes
+//! SFZ instruments on instrument tracks: `sfz.import` takes a ZIP (`.sfz` files and their
+//! samples), `sfz.instruments` lists what was imported, `sfz.load` makes
 //! one the track's instrument, and `sfz.info` summarises the loaded mapping.
 //!
 //! Loading decodes every sample the instrument's regions use, converts it to the session's rate
@@ -28,7 +28,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Import SFZ Instrument",
             [],
             None,
-            "{path: a .zip holding .sfz files and their samples, or an .sfz file in a folder with its samples} → {asset, name, bytes, instruments: [path of each .sfz]} — keeps the archive in memory (not in the session) for sfz.load. The host's soundcraft:open with a .zip does the same",
+            "{path: a .zip holding .sfz files and their samples} → {asset, name, bytes, instruments: [path of each .sfz]} — keeps the archive in memory (not in the session) for sfz.load: the newest 8, at most 1 GiB together. The host's soundcraft:open with a .zip does the same",
             always,
             import
         ),
@@ -73,8 +73,8 @@ pub fn import_zip_bytes(e: &mut Engine, name: &str, bytes: Vec<u8>) -> Result<Va
     keep(e, name, size, opened)
 }
 
-fn keep(e: &mut Engine, name: &str, size: u64, opened: (archive::KindOf, Vec<(String, String)>)) -> Result<Value> {
-    if !opened.1.iter().any(|(n, _)| n.to_ascii_lowercase().ends_with(".sfz")) {
+fn keep(e: &mut Engine, name: &str, size: u64, opened: archive::Opened) -> Result<Value> {
+    if !opened.files.iter().any(|(n, _)| n.to_ascii_lowercase().ends_with(".sfz")) {
         return Err(EngineError::Io(format!("{name}: holds no .sfz file")));
     }
     let id = e.sfz.add(name, size, opened);
@@ -84,14 +84,8 @@ fn keep(e: &mut Engine, name: &str, size: u64, opened: (archive::KindOf, Vec<(St
 
 fn import(e: &mut Engine, p: &Value) -> Result<Value> {
     let id = "sfz.import";
-    let path = str_param(p, "path").ok_or_else(|| bad(id, "`path` required: a .zip, or an .sfz file in its folder"))?.to_string();
+    let path = str_param(p, "path").ok_or_else(|| bad(id, "`path` required: a .zip holding .sfz files and their samples"))?.to_string();
     let name = Path::new(&path).file_name().and_then(std::ffi::OsStr::to_str).unwrap_or("SFZ").to_string();
-    if name.to_ascii_lowercase().ends_with(".sfz") {
-        crate::file_access::check_read(Path::new(&path)).map_err(EngineError::Io)?;
-        let dir = Path::new(&path).parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
-        let opened = archive::open_folder(dir)?;
-        return keep(e, &name, 0, opened);
-    }
     let bytes = crate::io::read_file(&path)?;
     import_zip_bytes(e, &name, bytes)
 }
