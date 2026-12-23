@@ -72,11 +72,11 @@ fn defines_and_includes_expand_in_order_mid_line() {
 
 #[test]
 fn missing_includes_and_unknown_headers_are_warnings() {
-    let files = mem(&[("a.sfz", "#include \"nope.txt\"\n<Slot> x=1\n<region> sample=a.wav")]);
+    let files = mem(&[("a.sfz", "#include \"nope.txt\"\n<Slot> x=1\n<effect> type=fverb\n<region> sample=a.wav")]);
     let p = parse(&files, "a.sfz").unwrap();
     assert_eq!(p.regions.len(), 1);
     let w = p.warnings.lines().join("\n");
-    assert!(w.contains("nope.txt") && w.contains("<slot>"), "{w}");
+    assert!(w.contains("nope.txt") && w.contains("<slot>") && w.contains("<effect>"), "{w}");
 }
 
 #[test]

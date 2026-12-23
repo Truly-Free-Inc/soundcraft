@@ -357,7 +357,14 @@ impl<'a> Walk<'a> {
                 self.curve = Some((None, Vec::new()));
                 Level::Curve
             }
-            "effect" | "midi" | "sample" => Level::Ignored,
+            "effect" => {
+                self.parsed.warnings.note("<effect> sections (reverb, EQ…) are not applied".into());
+                Level::Ignored
+            }
+            "midi" | "sample" => {
+                self.parsed.warnings.note(format!("<{name}> sections are not read"));
+                Level::Ignored
+            }
             other => {
                 self.parsed.warnings.note(format!("unknown header <{other}> and its opcodes ignored"));
                 Level::Ignored
