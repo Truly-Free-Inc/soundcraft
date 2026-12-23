@@ -10,6 +10,7 @@ pub mod modulation;
 pub mod pitch;
 pub mod reverb;
 pub mod sampler;
+pub mod sfz;
 pub mod strip;
 pub mod synth;
 pub mod utility;
@@ -49,6 +50,7 @@ pub(crate) static REGISTRY: &[&PluginInfo] = &[
     &synth::SYNTH_INFO,
     &drums::DRUM_INFO,
     &sampler::SAMPLER_INFO,
+    &sfz::SFZ_INFO,
 ];
 
 /// Constructs an (unprepared) plugin by id.
@@ -85,6 +87,7 @@ pub(crate) fn instantiate(id: &str) -> Option<Box<dyn Plugin>> {
         "subtractive_synth" => Box::new(synth::SubtractiveSynth::new()),
         "drum_synth" => Box::new(drums::DrumSynth::new()),
         "sampler" => Box::new(sampler::Sampler::new()),
+        "sfz" => Box::new(sfz::SfzPlayer::new()),
         _ => return None,
     })
 }

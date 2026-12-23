@@ -1,0 +1,445 @@
+//! A compiled SFZ instrument: every region with its sample's place in the packed audio, and the
+//! instrument-wide settings, as the SFZ player plays it. The host stores it as the instrument's
+//! state ([`Program::to_bytes`]), so a session reopens with the same mapping.
+
+/// How a region's sample plays past its end and when the key is let go.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LoopMode {
+    /// Plays once; letting the key go starts the release.
+    #[default]
+    NoLoop,
+    /// Plays to the end whatever the key does.
+    OneShot,
+    /// Loops between the loop points until the voice has released.
+    Continuous,
+    /// Loops while the key is held, then plays on to the end.
+    Sustain,
+}
+
+/// What starts a region.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Trigger {
+    #[default]
+    Attack,
+    /// When the key is let go (after the sustain pedal, if it is down).
+    Release,
+    /// Only when no other key is held.
+    First,
+    /// Only when another key is held.
+    Legato,
+}
+
+/// The region's filter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum FilterKind {
+    #[default]
+    None,
+    LowPass1,
+    LowPass2,
+    HighPass1,
+    HighPass2,
+    BandPass2,
+    BandReject2,
+}
+
+/// How a voice stops when another region's group chokes it (`off_by`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum OffMode {
+    /// A few milliseconds.
+    #[default]
+    Fast,
+    /// Its own release.
+    Normal,
+    /// `off_time` seconds.
+    Time,
+}
+
+/// A MIDI controller range a region needs (`loccN`/`hiccN`) or is started by (`on_loccN`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CcRange {
+    pub cc: u8,
+    pub lo: u8,
+    pub hi: u8,
+}
+
+impl CcRange {
+    pub fn contains(&self, value: f32) -> bool {
+        value >= f32::from(self.lo) && value <= f32::from(self.hi)
+    }
+}
+
+/// Amplitude envelope, in seconds (sustain 0..=1).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Envelope {
+    pub delay: f32,
+    pub attack: f32,
+    pub hold: f32,
+    pub decay: f32,
+    pub sustain: f32,
+    pub release: f32,
+}
+
+impl Default for Envelope {
+    fn default() -> Self {
+        Self { delay: 0.0, attack: 0.0, hold: 0.0, decay: 0.0, sustain: 1.0, release: 0.0 }
+    }
+}
+
+/// Most controller conditions a region keeps.
+pub const MAX_CONDITIONS: usize = 4;
+
+/// One region. Frame values count frames of the packed audio, at its rate.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Region {
+    /// First frame of the region's sample in the packed audio, and its length (after `end`).
+    pub start: u64,
+    pub len: u64,
+    pub lokey: u8,
+    pub hikey: u8,
+    /// False for regions only a controller starts (`lokey=-1`).
+    pub key_trigger: bool,
+    pub lovel: u8,
+    pub hivel: u8,
+    pub keycenter: f32,
+    /// Cents per key.
+    pub keytrack: f32,
+    /// Cents, with `transpose` folded in.
+    pub tune: f32,
+    /// Linear gain from `volume` and `amplitude`.
+    pub gain: f32,
+    /// -1..=1 (`amp_veltrack` / 100).
+    pub veltrack: f32,
+    /// -1..=1.
+    pub pan: f32,
+    pub env: Envelope,
+    pub loop_mode: LoopMode,
+    /// Loop points relative to `start`; `loop_end` is exclusive.
+    pub loop_start: u64,
+    pub loop_end: u64,
+    pub offset: u64,
+    pub trigger: Trigger,
+    pub group: i64,
+    pub off_by: i64,
+    pub off_mode: OffMode,
+    pub off_time: f32,
+    pub seq_length: u8,
+    pub seq_position: u8,
+    pub lorand: f32,
+    pub hirand: f32,
+    pub filter: FilterKind,
+    pub cutoff: f32,
+    /// dB.
+    pub resonance: f32,
+    pub fil_keytrack: f32,
+    pub fil_keycenter: f32,
+    pub fil_veltrack: f32,
+    /// dB per second the key was held, taken off a release-triggered region.
+    pub rt_decay: f32,
+    /// The keyswitch the region needs (`sw_last`), if any.
+    pub sw_last: Option<u8>,
+    pub conditions: Vec<CcRange>,
+    pub on_cc: Option<CcRange>,
+    /// Most voices of this region's group on one key (0: no limit).
+    pub note_polyphony: u8,
+    /// Most voices of this region's group (0: no limit).
+    pub polyphony: u8,
+}
+
+impl Default for Region {
+    fn default() -> Self {
+        Self {
+            start: 0,
+            len: 0,
+            lokey: 0,
+            hikey: 127,
+            key_trigger: true,
+            lovel: 0,
+            hivel: 127,
+            keycenter: 60.0,
+            keytrack: 100.0,
+            tune: 0.0,
+            gain: 1.0,
+            veltrack: 1.0,
+            pan: 0.0,
+            env: Envelope::default(),
+            loop_mode: LoopMode::NoLoop,
+            loop_start: 0,
+            loop_end: 0,
+            offset: 0,
+            trigger: Trigger::Attack,
+            group: 0,
+            off_by: 0,
+            off_mode: OffMode::Fast,
+            off_time: 0.006,
+            seq_length: 1,
+            seq_position: 1,
+            lorand: 0.0,
+            hirand: 1.0,
+            filter: FilterKind::None,
+            cutoff: 0.0,
+            resonance: 0.0,
+            fil_keytrack: 0.0,
+            fil_keycenter: 60.0,
+            fil_veltrack: 0.0,
+            rt_decay: 0.0,
+            sw_last: None,
+            conditions: Vec::new(),
+            on_cc: None,
+            note_polyphony: 0,
+            polyphony: 0,
+        }
+    }
+}
+
+impl Region {
+    /// Whether a note of `key` at `vel` falls in the region's ranges.
+    pub fn matches(&self, key: u8, vel: u8) -> bool {
+        self.key_trigger && (self.lokey..=self.hikey).contains(&key) && (self.lovel..=self.hivel).contains(&vel)
+    }
+}
+
+/// A whole instrument.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Program {
+    pub name: String,
+    pub regions: Vec<Region>,
+    /// Keys that are keyswitches (`sw_lokey`..`sw_hikey` of every region).
+    pub sw_range: Option<(u8, u8)>,
+    pub sw_default: Option<u8>,
+    /// Controller values before any arrive (`set_ccN`, `set_hdccN`), 0..=127.
+    pub cc_init: Vec<f32>,
+    /// What the instrument uses that the player ignores, for `sfz.info`.
+    pub warnings: Vec<String>,
+}
+
+impl Default for Program {
+    fn default() -> Self {
+        Self { name: String::new(), regions: Vec::new(), sw_range: None, sw_default: None, cc_init: vec![0.0; 128], warnings: Vec::new() }
+    }
+}
+
+const MAGIC: &[u8; 8] = b"SCSFZ\0\x01\0";
+/// Most regions a stored program may hold (the blob is hostile input).
+pub const MAX_REGIONS: usize = 65_536;
+const MAX_TEXT: usize = 1 << 16;
+const MAX_WARNINGS: usize = 1024;
+
+struct Writer(Vec<u8>);
+
+impl Writer {
+    fn u8(&mut self, v: u8) {
+        self.0.push(v);
+    }
+    fn u64(&mut self, v: u64) {
+        self.0.extend_from_slice(&v.to_le_bytes());
+    }
+    fn i64(&mut self, v: i64) {
+        self.0.extend_from_slice(&v.to_le_bytes());
+    }
+    fn f32(&mut self, v: f32) {
+        self.0.extend_from_slice(&v.to_le_bytes());
+    }
+    fn opt(&mut self, v: Option<u8>) {
+        self.u8(u8::from(v.is_some()));
+        self.u8(v.unwrap_or(0));
+    }
+    fn text(&mut self, s: &str) {
+        let s = s.get(..s.len().min(MAX_TEXT)).unwrap_or("");
+        self.u64(s.len() as u64);
+        self.0.extend_from_slice(s.as_bytes());
+    }
+    fn cc(&mut self, c: CcRange) {
+        self.u8(c.cc);
+        self.u8(c.lo);
+        self.u8(c.hi);
+    }
+}
+
+struct Reader<'a>(&'a [u8]);
+
+impl Reader<'_> {
+    fn take(&mut self, n: usize) -> Option<&[u8]> {
+        let (head, rest) = self.0.split_at_checked(n)?;
+        self.0 = rest;
+        Some(head)
+    }
+    fn u8(&mut self) -> Option<u8> {
+        self.take(1)?.first().copied()
+    }
+    fn u64(&mut self) -> Option<u64> {
+        Some(u64::from_le_bytes(self.take(8)?.try_into().ok()?))
+    }
+    fn i64(&mut self) -> Option<i64> {
+        Some(i64::from_le_bytes(self.take(8)?.try_into().ok()?))
+    }
+    fn f32(&mut self) -> Option<f32> {
+        let v = f32::from_le_bytes(self.take(4)?.try_into().ok()?);
+        v.is_finite().then_some(v)
+    }
+    fn opt(&mut self) -> Option<Option<u8>> {
+        let some = self.u8()?;
+        let v = self.u8()?;
+        Some((some != 0).then_some(v))
+    }
+    fn count(&mut self, max: usize) -> Option<usize> {
+        usize::try_from(self.u64()?).ok().filter(|n| *n <= max)
+    }
+    fn text(&mut self) -> Option<String> {
+        let n = self.count(MAX_TEXT)?;
+        Some(String::from_utf8_lossy(self.take(n)?).into_owned())
+    }
+    fn cc(&mut self) -> Option<CcRange> {
+        Some(CcRange { cc: self.u8()?.min(127), lo: self.u8()?, hi: self.u8()? })
+    }
+    fn enum_of<T: Copy>(&mut self, all: &[T]) -> Option<T> {
+        all.get(usize::from(self.u8()?)).copied()
+    }
+}
+
+const LOOPS: [LoopMode; 4] = [LoopMode::NoLoop, LoopMode::OneShot, LoopMode::Continuous, LoopMode::Sustain];
+const TRIGGERS: [Trigger; 4] = [Trigger::Attack, Trigger::Release, Trigger::First, Trigger::Legato];
+const FILTERS: [FilterKind; 7] =
+    [FilterKind::None, FilterKind::LowPass1, FilterKind::LowPass2, FilterKind::HighPass1, FilterKind::HighPass2, FilterKind::BandPass2, FilterKind::BandReject2];
+const OFF_MODES: [OffMode; 3] = [OffMode::Fast, OffMode::Normal, OffMode::Time];
+
+fn index_of<T: PartialEq>(all: &[T], v: &T) -> u8 {
+    all.iter().position(|x| x == v).and_then(|i| u8::try_from(i).ok()).unwrap_or(0)
+}
+
+fn write_region(w: &mut Writer, r: &Region) {
+    w.u64(r.start);
+    w.u64(r.len);
+    for v in [r.lokey, r.hikey, u8::from(r.key_trigger), r.lovel, r.hivel] {
+        w.u8(v);
+    }
+    for v in [r.keycenter, r.keytrack, r.tune, r.gain, r.veltrack, r.pan] {
+        w.f32(v);
+    }
+    let e = r.env;
+    for v in [e.delay, e.attack, e.hold, e.decay, e.sustain, e.release] {
+        w.f32(v);
+    }
+    w.u8(index_of(&LOOPS, &r.loop_mode));
+    for v in [r.loop_start, r.loop_end, r.offset] {
+        w.u64(v);
+    }
+    w.u8(index_of(&TRIGGERS, &r.trigger));
+    w.i64(r.group);
+    w.i64(r.off_by);
+    w.u8(index_of(&OFF_MODES, &r.off_mode));
+    w.f32(r.off_time);
+    w.u8(r.seq_length);
+    w.u8(r.seq_position);
+    w.f32(r.lorand);
+    w.f32(r.hirand);
+    w.u8(index_of(&FILTERS, &r.filter));
+    for v in [r.cutoff, r.resonance, r.fil_keytrack, r.fil_keycenter, r.fil_veltrack, r.rt_decay] {
+        w.f32(v);
+    }
+    w.opt(r.sw_last);
+    w.u8(u8::try_from(r.conditions.len().min(MAX_CONDITIONS)).unwrap_or(0));
+    for c in r.conditions.iter().take(MAX_CONDITIONS) {
+        w.cc(*c);
+    }
+    w.u8(u8::from(r.on_cc.is_some()));
+    w.cc(r.on_cc.unwrap_or(CcRange { cc: 0, lo: 0, hi: 0 }));
+    w.u8(r.note_polyphony);
+    w.u8(r.polyphony);
+}
+
+fn read_region(rd: &mut Reader) -> Option<Region> {
+    let mut r = Region { start: rd.u64()?, len: rd.u64()?, ..Region::default() };
+    r.lokey = rd.u8()?;
+    r.hikey = rd.u8()?;
+    r.key_trigger = rd.u8()? != 0;
+    r.lovel = rd.u8()?;
+    r.hivel = rd.u8()?;
+    for v in [&mut r.keycenter, &mut r.keytrack, &mut r.tune, &mut r.gain, &mut r.veltrack, &mut r.pan] {
+        *v = rd.f32()?;
+    }
+    let e = &mut r.env;
+    for v in [&mut e.delay, &mut e.attack, &mut e.hold, &mut e.decay, &mut e.sustain, &mut e.release] {
+        *v = rd.f32()?;
+    }
+    r.loop_mode = rd.enum_of(&LOOPS)?;
+    r.loop_start = rd.u64()?;
+    r.loop_end = rd.u64()?;
+    r.offset = rd.u64()?;
+    r.trigger = rd.enum_of(&TRIGGERS)?;
+    r.group = rd.i64()?;
+    r.off_by = rd.i64()?;
+    r.off_mode = rd.enum_of(&OFF_MODES)?;
+    r.off_time = rd.f32()?;
+    r.seq_length = rd.u8()?.max(1);
+    r.seq_position = rd.u8()?.max(1);
+    r.lorand = rd.f32()?;
+    r.hirand = rd.f32()?;
+    r.filter = rd.enum_of(&FILTERS)?;
+    for v in [&mut r.cutoff, &mut r.resonance, &mut r.fil_keytrack, &mut r.fil_keycenter, &mut r.fil_veltrack, &mut r.rt_decay] {
+        *v = rd.f32()?;
+    }
+    r.sw_last = rd.opt()?;
+    let n = usize::from(rd.u8()?);
+    if n > MAX_CONDITIONS {
+        return None;
+    }
+    for _ in 0..n {
+        r.conditions.push(rd.cc()?);
+    }
+    let has_on = rd.u8()? != 0;
+    let on = rd.cc()?;
+    r.on_cc = has_on.then_some(on);
+    r.note_polyphony = rd.u8()?;
+    r.polyphony = rd.u8()?;
+    Some(r)
+}
+
+impl Program {
+    /// The program as the instrument's stored state.
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let mut w = Writer(MAGIC.to_vec());
+        w.text(&self.name);
+        let sw = self.sw_range.unwrap_or((0, 0));
+        w.u8(u8::from(self.sw_range.is_some()));
+        w.u8(sw.0);
+        w.u8(sw.1);
+        w.opt(self.sw_default);
+        for c in 0..128 {
+            w.f32(self.cc_init.get(c).copied().unwrap_or(0.0));
+        }
+        let warnings = self.warnings.iter().take(MAX_WARNINGS);
+        w.u64(warnings.len() as u64);
+        for x in warnings {
+            w.text(x);
+        }
+        let regions = self.regions.iter().take(MAX_REGIONS);
+        w.u64(regions.len() as u64);
+        for r in regions {
+            write_region(&mut w, r);
+        }
+        w.0
+    }
+
+    /// Reads [`Program::to_bytes`]; `None` for anything else.
+    pub fn from_bytes(data: &[u8]) -> Option<Program> {
+        let rest = data.strip_prefix(MAGIC.as_slice())?;
+        let mut rd = Reader(rest);
+        let mut p = Program { name: rd.text()?, ..Program::default() };
+        let has_sw = rd.u8()? != 0;
+        let (lo, hi) = (rd.u8()?, rd.u8()?);
+        p.sw_range = has_sw.then_some((lo.min(hi), lo.max(hi)));
+        p.sw_default = rd.opt()?;
+        for c in &mut p.cc_init {
+            *c = rd.f32()?.clamp(0.0, 127.0);
+        }
+        let n = rd.count(MAX_WARNINGS)?;
+        for _ in 0..n {
+            p.warnings.push(rd.text()?);
+        }
+        let n = rd.count(MAX_REGIONS)?;
+        for _ in 0..n {
+            p.regions.push(read_region(&mut rd)?);
+        }
+        rd.0.is_empty().then_some(p)
+    }
+}
