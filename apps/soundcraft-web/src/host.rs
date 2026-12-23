@@ -57,6 +57,8 @@ fn wake() {
     if let Some(ctx) = STATE.with(|s| s.borrow().ctx.clone()) {
         ctx.request_repaint();
     }
+    // A hidden page draws no frames: open the file between them.
+    crate::pump::kick();
 }
 
 /// Connect to the page hosting this canvas, if any ([`Host::connect`]); `false` when SoundCraft isn't hosted.

@@ -905,8 +905,10 @@ mod backend {
     use super::{MidiFeed, MidiPort};
     use std::sync::Arc;
 
+    // Braced, not a unit struct, so `Backend::default()` reads the same on every target (clippy
+    // default_constructed_unit_structs fired only on these).
     #[derive(Default)]
-    pub(super) struct Backend;
+    pub(super) struct Backend {}
 
     impl Backend {
         pub(super) fn close_all(&mut self, _feed: &MidiFeed) {}

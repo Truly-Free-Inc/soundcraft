@@ -56,7 +56,9 @@ pub fn start() {
                     let player = soundcraft_playback::Player::new(Arc::new(engine.session().clone()));
                     let app = SoundApp::new(engine, Some(player), Services::default()).with_control(crate::api::install(cc.egui_ctx.clone()));
                     crate::host::set_context(cc.egui_ctx.clone());
-                    Ok(Box::new(WebShell { app, inbox: Rc::default(), samples: Rc::default() }))
+                    let shell = Rc::new(RefCell::new(WebShell { app, inbox: Rc::default(), samples: Rc::default() }));
+                    crate::pump::install(&shell, cc.egui_ctx.clone());
+                    Ok(Box::new(Frames(shell)))
                 }),
             )
             .await;
@@ -145,13 +147,56 @@ type Inbox = Rc<RefCell<Vec<(Purpose, String, Vec<u8>)>>>;
 /// next frame to load into that track's sampler.
 type SampleInbox = Rc<RefCell<Vec<(SampleRead, Result<Vec<u8>, String>)>>>;
 
-struct WebShell {
+pub(crate) struct WebShell {
     app: SoundApp,
     inbox: Inbox,
     samples: SampleInbox,
 }
 
+/// What eframe runs each frame: the shell, shared with `crate::pump`, which works it between frames.
+struct Frames(Rc<RefCell<WebShell>>);
+
+impl eframe::App for Frames {
+    fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        crate::pump::frame_ran();
+        eframe::App::logic(&mut *self.0.borrow_mut(), ctx, frame);
+        crate::api::settle();
+    }
+
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        eframe::App::raw_input_hook(&mut *self.0.borrow_mut(), ctx, raw);
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        eframe::App::ui(&mut *self.0.borrow_mut(), ui, frame);
+    }
+}
+
 impl WebShell {
+    /// The frame's work minus painting: files read or sent by the host, page requests, and (when
+    /// `run_jobs`) one slice of the oldest analysis job. True while a job still runs.
+    pub(crate) fn headless_tick(&mut self, ctx: &egui::Context, run_jobs: bool) -> bool {
+        let _language = localization::enter(self.app.ui.language);
+        let pending = std::mem::take(&mut *self.inbox.borrow_mut());
+        for (purpose, name, bytes) in pending {
+            self.handle(purpose, name, bytes, false);
+        }
+        for (name, bytes) in crate::host::take_opened() {
+            self.handle(Purpose::of(&name), name, bytes, true);
+        }
+        let samples = std::mem::take(&mut *self.samples.borrow_mut());
+        for (read, bytes) in samples {
+            self.app.load_sample_bytes(&read, bytes);
+        }
+        crate::host::begin_frame(&self.app.engine);
+        soundcraft_ui_egui::control::drain(&mut self.app, ctx);
+        if run_jobs {
+            soundcraft_ui_egui::control::step_jobs(&mut self.app, ctx);
+        }
+        crate::host::end_frame(&self.app.engine);
+        !self.app.jobs.is_empty()
+    }
+
     /// File > Open Session… / Import > Audio… / MIDI… would show a text box for a path, which the
     /// browser can't read (#63, #64). Show the browser's file picker instead.
     fn take_path_prompt(&mut self, ctx: &egui::Context) {
