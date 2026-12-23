@@ -33,26 +33,55 @@ impl Onsets {
 
 /// Onset envelope of `x`, a mono signal at [`ANALYSIS_RATE`].
 pub fn onsets(x: &[f32]) -> Onsets {
-    let mut stft = Stft::new(N, HOP);
-    let frames = stft.frames(x.len());
-    let (mut env, mut low) = (Vec::with_capacity(frames), Vec::with_capacity(frames));
-    let mut prev: Vec<f32> = Vec::new();
-    for i in 0..frames {
-        let mag: Vec<f32> = stft.magnitudes(x, i * HOP).iter().map(|m| (1.0 + 100.0 * m).ln()).collect();
-        let (mut all, mut lo) = (0.0f32, 0.0f32);
-        for (k, (m, p)) in mag.iter().zip(prev.iter().chain(std::iter::repeat(&0.0))).enumerate() {
-            let d = (m - p).max(0.0);
-            all += d;
-            if k < LOW_BINS {
-                lo += d;
-            }
-        }
-        env.push(if prev.is_empty() { 0.0 } else { all });
-        low.push(if prev.is_empty() { 0.0 } else { lo });
-        prev = mag;
+    let mut b = OnsetBuilder::new(x.len());
+    b.process(x, 0..b.frames());
+    b.finish()
+}
+
+/// Builds an onset envelope a range of frames at a time, so a caller can spread the work out.
+pub struct OnsetBuilder {
+    stft: Stft,
+    frames: usize,
+    prev: Vec<f32>,
+    env: Vec<f32>,
+    low: Vec<f32>,
+}
+
+impl OnsetBuilder {
+    /// For a signal of `len` samples at [`ANALYSIS_RATE`].
+    pub fn new(len: usize) -> Self {
+        let stft = Stft::new(N, HOP);
+        let frames = stft.frames(len);
+        Self { stft, frames, prev: Vec::new(), env: Vec::with_capacity(frames), low: Vec::with_capacity(frames) }
     }
-    let fps = ANALYSIS_RATE as f32 / HOP as f32;
-    Onsets { fps, env: normalise(&env, fps), low: normalise(&low, fps) }
+
+    pub fn frames(&self) -> usize {
+        self.frames
+    }
+
+    /// Processes `range` of frames; ranges must come in order without gaps.
+    pub fn process(&mut self, x: &[f32], range: std::ops::Range<usize>) {
+        for i in range.start..range.end.min(self.frames) {
+            let mag: Vec<f32> = self.stft.magnitudes(x, i * HOP).iter().map(|m| (1.0 + 100.0 * m).ln()).collect();
+            let (mut all, mut lo) = (0.0f32, 0.0f32);
+            for (k, (m, p)) in mag.iter().zip(self.prev.iter().chain(std::iter::repeat(&0.0))).enumerate() {
+                let d = (m - p).max(0.0);
+                all += d;
+                if k < LOW_BINS {
+                    lo += d;
+                }
+            }
+            let first = self.prev.is_empty();
+            self.env.push(if first { 0.0 } else { all });
+            self.low.push(if first { 0.0 } else { lo });
+            self.prev = mag;
+        }
+    }
+
+    pub fn finish(self) -> Onsets {
+        let fps = ANALYSIS_RATE as f32 / HOP as f32;
+        Onsets { fps, env: normalise(&self.env, fps), low: normalise(&self.low, fps) }
+    }
 }
 
 /// Removes the local mean (a 1 s window) and scales to unit deviation, clamping below zero.

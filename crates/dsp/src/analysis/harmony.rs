@@ -31,38 +31,67 @@ impl Chroma {
 
 /// Chroma of `x`, a mono signal at [`ANALYSIS_RATE`].
 pub fn chroma(x: &[f32]) -> Chroma {
-    let mut stft = Stft::new(N, HOP);
-    let hz_per_bin = ANALYSIS_RATE as f32 / N as f32;
-    // (bin, pitch class, weight): bins near a semitone's centre count most.
-    let map: Vec<(usize, usize, f32)> = (1..=N / 2)
-        .filter_map(|k| {
-            let hz = k as f32 * hz_per_bin;
-            if !(LOW_HZ..=HIGH_HZ).contains(&hz) {
-                return None;
-            }
-            let m = hz_to_midi(hz);
-            let near = m.round();
-            let w = 1.0 - 2.0 * (m - near).abs();
-            Some((k, (near as i64).rem_euclid(12) as usize, w.max(0.0)))
-        })
-        .collect();
-    let frames = stft.frames(x.len());
-    let (mut out, mut energy) = (Vec::with_capacity(frames), Vec::with_capacity(frames));
-    for i in 0..frames {
-        let mag = stft.magnitudes(x, i * HOP);
-        let mut c = [0.0f32; 12];
-        for &(k, pc, w) in &map {
-            c[pc] += mag.get(k).copied().unwrap_or(0.0) * w;
-        }
-        let total: f32 = c.iter().sum();
-        let top = c.iter().copied().fold(0.0f32, f32::max);
-        if top > 1e-6 {
-            c.iter_mut().for_each(|v| *v /= top);
-        }
-        out.push(c);
-        energy.push(total);
+    let mut b = ChromaBuilder::new(x.len());
+    b.process(x, 0..b.frames());
+    b.finish()
+}
+
+/// Builds chroma a range of frames at a time.
+pub struct ChromaBuilder {
+    stft: Stft,
+    frames: usize,
+    /// (bin, pitch class, weight): bins near a semitone's centre count most.
+    map: Vec<(usize, usize, f32)>,
+    out: Vec<[f32; 12]>,
+    energy: Vec<f32>,
+}
+
+impl ChromaBuilder {
+    /// For a signal of `len` samples at [`ANALYSIS_RATE`].
+    pub fn new(len: usize) -> Self {
+        let stft = Stft::new(N, HOP);
+        let hz_per_bin = ANALYSIS_RATE as f32 / N as f32;
+        let map = (1..=N / 2)
+            .filter_map(|k| {
+                let hz = k as f32 * hz_per_bin;
+                if !(LOW_HZ..=HIGH_HZ).contains(&hz) {
+                    return None;
+                }
+                let m = hz_to_midi(hz);
+                let near = m.round();
+                let w = 1.0 - 2.0 * (m - near).abs();
+                Some((k, (near as i64).rem_euclid(12) as usize, w.max(0.0)))
+            })
+            .collect();
+        let frames = stft.frames(len);
+        Self { stft, frames, map, out: Vec::with_capacity(frames), energy: Vec::with_capacity(frames) }
     }
-    Chroma { fps: ANALYSIS_RATE as f32 / HOP as f32, frames: out, energy }
+
+    pub fn frames(&self) -> usize {
+        self.frames
+    }
+
+    /// Processes `range` of frames; ranges must come in order without gaps.
+    pub fn process(&mut self, x: &[f32], range: std::ops::Range<usize>) {
+        for i in range.start..range.end.min(self.frames) {
+            let mag = self.stft.magnitudes(x, i * HOP);
+            let mut c = [0.0f32; 12];
+            for &(k, pc, w) in &self.map {
+                c[pc] += mag.get(k).copied().unwrap_or(0.0) * w;
+            }
+            let total: f32 = c.iter().sum();
+            let top = c.iter().copied().fold(0.0f32, f32::max);
+            if top > 1e-6 {
+                c.iter_mut().for_each(|v| *v /= top);
+            }
+            self.out.push(c);
+            self.energy.push(total);
+        }
+    }
+
+    pub fn finish(self) -> Chroma {
+        Chroma { fps: ANALYSIS_RATE as f32 / HOP as f32, frames: self.out, energy: self.energy }
+    }
 }
 
 /// The energy-weighted mean chroma of frames whose centre lies in `start..end` seconds.

@@ -44,92 +44,186 @@ fn median(buf: &mut [f32]) -> f32 {
 
 /// Splits one channel into harmonic and percussive parts.
 pub fn hpss(x: &[f32], sample_rate: f32) -> Parts {
-    let n = fft_size(sample_rate);
-    let hop = n / 4;
-    let bins = n / 2 + 1;
-    if x.is_empty() {
-        return Parts { harmonic: Vec::new(), percussive: Vec::new() };
-    }
-    let window: Vec<f32> = (0..n).map(|i| 0.5 - 0.5 * (std::f32::consts::TAU * i as f32 / n as f32).cos()).collect();
-    let mut planner = FftPlanner::<f32>::new();
-    let (fwd, inv) = (planner.plan_fft_forward(n), planner.plan_fft_inverse(n));
-    // Frames start half a window before the signal so its edges are covered.
-    let frames = (x.len() + n).div_ceil(hop);
-    let mut spec = vec![Complex::new(0.0f32, 0.0); frames * bins];
-    let mut buf = vec![Complex::new(0.0f32, 0.0); n];
-    for f in 0..frames {
-        for (i, (b, w)) in buf.iter_mut().zip(&window).enumerate() {
-            let at = (f * hop + i).checked_sub(n / 2);
-            *b = Complex::new(at.and_then(|a| x.get(a)).copied().unwrap_or(0.0) * w, 0.0);
+    let mut h = Hpss::new(x.len(), sample_rate);
+    h.analyse(x, 0..h.frames());
+    h.harmonic(0..h.bins());
+    h.percussive(0..h.frames());
+    h.synthesise(0..h.frames());
+    h.finish()
+}
+
+/// [`hpss`] in four passes that can each be run a range at a time, in order: `analyse` and
+/// `percussive` over frames, `harmonic` over bins, then `synthesise` over frames.
+pub struct Hpss {
+    n: usize,
+    hop: usize,
+    bins: usize,
+    frames: usize,
+    len: usize,
+    window: Vec<f32>,
+    fwd: std::sync::Arc<dyn rustfft::Fft<f32>>,
+    inv: std::sync::Arc<dyn rustfft::Fft<f32>>,
+    spec: Vec<Complex<f32>>,
+    mag: Vec<f32>,
+    harm: Vec<f32>,
+    perc: Vec<f32>,
+    h_out: Vec<f32>,
+    p_out: Vec<f32>,
+    norm: Vec<f32>,
+}
+
+impl Hpss {
+    pub fn new(len: usize, sample_rate: f32) -> Self {
+        let n = fft_size(sample_rate);
+        let hop = n / 4;
+        let bins = n / 2 + 1;
+        // Frames start half a window before the signal so its edges are covered.
+        let frames = if len == 0 { 0 } else { (len + n).div_ceil(hop) };
+        let window = (0..n).map(|i| 0.5 - 0.5 * (std::f32::consts::TAU * i as f32 / n as f32).cos()).collect();
+        let mut planner = FftPlanner::<f32>::new();
+        let (fwd, inv) = (planner.plan_fft_forward(n), planner.plan_fft_inverse(n));
+        let cells = frames * bins;
+        Self {
+            n,
+            hop,
+            bins,
+            frames,
+            len,
+            window,
+            fwd,
+            inv,
+            spec: vec![Complex::new(0.0, 0.0); cells],
+            mag: vec![0.0; cells],
+            harm: vec![0.0; cells],
+            perc: vec![0.0; cells],
+            h_out: vec![0.0; len],
+            p_out: vec![0.0; len],
+            norm: vec![0.0; len],
         }
-        fwd.process(&mut buf);
-        spec[f * bins..(f + 1) * bins].copy_from_slice(&buf[..bins]);
     }
-    let mag: Vec<f32> = spec.iter().map(|c| c.norm()).collect();
-    let mut tmp = Vec::with_capacity(SPAN);
-    let mut harm = vec![0.0f32; frames * bins];
-    for k in 0..bins {
-        for f in 0..frames {
-            tmp.clear();
-            tmp.extend((f.saturating_sub(SPAN / 2)..(f + SPAN / 2 + 1).min(frames)).map(|g| mag[g * bins + k]));
-            harm[f * bins + k] = median(&mut tmp);
-        }
+
+    pub fn frames(&self) -> usize {
+        self.frames
     }
-    let mut perc = vec![0.0f32; frames * bins];
-    for f in 0..frames {
-        let row = &mag[f * bins..(f + 1) * bins];
-        for k in 0..bins {
-            tmp.clear();
-            tmp.extend_from_slice(&row[k.saturating_sub(SPAN / 2)..(k + SPAN / 2 + 1).min(bins)]);
-            perc[f * bins + k] = median(&mut tmp);
-        }
+
+    pub fn bins(&self) -> usize {
+        self.bins
     }
-    drop(mag);
-    let mut h_out = vec![0.0f32; x.len()];
-    let mut p_out = vec![0.0f32; x.len()];
-    let mut norm = vec![0.0f32; x.len()];
-    let mut full = vec![Complex::new(0.0f32, 0.0); n];
-    for f in 0..frames {
-        for (part, out) in [(true, &mut h_out), (false, &mut p_out)] {
-            for (k, slot) in full.iter_mut().take(bins).enumerate() {
-                let (h, p) = (harm[f * bins + k].powi(2), perc[f * bins + k].powi(2));
-                let m = if h + p > 0.0 { if part { h / (h + p) } else { p / (h + p) } } else { 0.5 };
-                *slot = spec[f * bins + k] * m;
+
+    fn at(&self, f: usize, i: usize) -> Option<usize> {
+        (f * self.hop + i).checked_sub(self.n / 2).filter(|a| *a < self.len)
+    }
+
+    /// Pass 1: the spectrum of each frame in `range`.
+    pub fn analyse(&mut self, x: &[f32], range: std::ops::Range<usize>) {
+        let (n, bins) = (self.n, self.bins);
+        let mut buf = vec![Complex::new(0.0f32, 0.0); n];
+        for f in range.start..range.end.min(self.frames) {
+            for (i, (b, w)) in buf.iter_mut().zip(&self.window).enumerate() {
+                *b = Complex::new(self.at(f, i).and_then(|a| x.get(a)).copied().unwrap_or(0.0) * w, 0.0);
             }
-            for k in 1..n - bins + 1 {
-                full[n - k] = full[k].conj();
+            self.fwd.process(&mut buf);
+            let cell = f * bins;
+            self.spec[cell..cell + bins].copy_from_slice(&buf[..bins]);
+            for (m, c) in self.mag[cell..cell + bins].iter_mut().zip(&buf[..bins]) {
+                *m = c.norm();
             }
-            inv.process(&mut full);
-            for (i, w) in window.iter().enumerate() {
-                if let Some(a) = (f * hop + i).checked_sub(n / 2)
-                    && let Some(o) = out.get_mut(a)
-                {
-                    *o += full[i].re / n as f32 * w;
+        }
+    }
+
+    /// Pass 2: the median along time of each bin in `range` (needs every frame analysed).
+    pub fn harmonic(&mut self, range: std::ops::Range<usize>) {
+        let (frames, bins) = (self.frames, self.bins);
+        let mut tmp = Vec::with_capacity(SPAN);
+        for k in range.start..range.end.min(bins) {
+            for f in 0..frames {
+                tmp.clear();
+                tmp.extend((f.saturating_sub(SPAN / 2)..(f + SPAN / 2 + 1).min(frames)).map(|g| self.mag[g * bins + k]));
+                self.harm[f * bins + k] = median(&mut tmp);
+            }
+        }
+    }
+
+    /// Pass 3: the median along frequency of each frame in `range`.
+    pub fn percussive(&mut self, range: std::ops::Range<usize>) {
+        let bins = self.bins;
+        let mut tmp = Vec::with_capacity(SPAN);
+        for f in range.start..range.end.min(self.frames) {
+            let row = &self.mag[f * bins..(f + 1) * bins];
+            for k in 0..bins {
+                tmp.clear();
+                tmp.extend_from_slice(&row[k.saturating_sub(SPAN / 2)..(k + SPAN / 2 + 1).min(bins)]);
+                self.perc[f * bins + k] = median(&mut tmp);
+            }
+        }
+    }
+
+    /// Pass 4: masks each frame in `range` and adds it back into the two outputs.
+    pub fn synthesise(&mut self, range: std::ops::Range<usize>) {
+        let (n, bins) = (self.n, self.bins);
+        let mut full = vec![Complex::new(0.0f32, 0.0); n];
+        for f in range.start..range.end.min(self.frames) {
+            for part in [true, false] {
+                for (k, slot) in full.iter_mut().take(bins).enumerate() {
+                    let (h, p) = (self.harm[f * bins + k].powi(2), self.perc[f * bins + k].powi(2));
+                    let m = if h + p > 0.0 { if part { h / (h + p) } else { p / (h + p) } } else { 0.5 };
+                    *slot = self.spec[f * bins + k] * m;
+                }
+                for k in 1..n - bins + 1 {
+                    full[n - k] = full[k].conj();
+                }
+                self.inv.process(&mut full);
+                for (i, w) in self.window.iter().enumerate() {
+                    if let Some(a) = self.at(f, i) {
+                        let out = if part { &mut self.h_out } else { &mut self.p_out };
+                        out[a] += full[i].re / n as f32 * w;
+                    }
+                }
+            }
+            for (i, w) in self.window.iter().enumerate() {
+                if let Some(a) = self.at(f, i) {
+                    self.norm[a] += w * w;
                 }
             }
         }
-        for (i, w) in window.iter().enumerate() {
-            if let Some(a) = (f * hop + i).checked_sub(n / 2)
-                && let Some(o) = norm.get_mut(a)
-            {
-                *o += w * w;
+    }
+
+    /// The two parts, once every pass has covered its whole range.
+    pub fn finish(mut self) -> Parts {
+        for ((h, p), w) in self.h_out.iter_mut().zip(self.p_out.iter_mut()).zip(&self.norm) {
+            if *w > 1e-6 {
+                *h /= w;
+                *p /= w;
             }
         }
+        Parts { harmonic: self.h_out, percussive: self.p_out }
     }
-    for ((h, p), w) in h_out.iter_mut().zip(p_out.iter_mut()).zip(&norm) {
-        if *w > 1e-6 {
-            *h /= w;
-            *p /= w;
-        }
-    }
-    Parts { harmonic: h_out, percussive: p_out }
 }
 
 /// `x` low-passed at `hz` (24 dB/octave).
 pub fn low_pass(x: &[f32], hz: f32, sample_rate: f32) -> Vec<f32> {
-    let mut a = Biquad::design(FilterType::LowPass, hz, 0.707, 0.0, sample_rate);
-    let mut b = Biquad::design(FilterType::LowPass, hz, 0.707, 0.0, sample_rate);
-    x.iter().map(|v| b.process_sample(a.process_sample(*v))).collect()
+    let mut lp = LowPass::new(hz, sample_rate);
+    let mut out = Vec::with_capacity(x.len());
+    lp.run(x, &mut out);
+    out
+}
+
+/// [`low_pass`] a piece at a time: the filter state carries over between pieces.
+pub struct LowPass {
+    a: Biquad,
+    b: Biquad,
+}
+
+impl LowPass {
+    pub fn new(hz: f32, sample_rate: f32) -> Self {
+        let f = || Biquad::design(FilterType::LowPass, hz, 0.707, 0.0, sample_rate);
+        Self { a: f(), b: f() }
+    }
+
+    /// Filters `x`, appending to `out`.
+    pub fn run(&mut self, x: &[f32], out: &mut Vec<f32>) {
+        out.extend(x.iter().map(|v| self.b.process_sample(self.a.process_sample(*v))));
+    }
 }
 
 #[cfg(test)]

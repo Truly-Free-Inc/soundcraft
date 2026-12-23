@@ -424,6 +424,66 @@ pub fn drain(app: &mut SoundApp, ctx: &egui::Context) {
     }
 }
 
+/// A long analysis command running a slice per frame (`soundcraft_engine::jobs`); its request is
+/// answered when it finishes, and other requests are answered meanwhile.
+pub struct RunningJob {
+    id: String,
+    params: Value,
+    work: Box<dyn soundcraft_engine::jobs::Work>,
+    reply: Sender<Value>,
+    /// The document it read (`SoundApp::doc_epoch`): a job that outlives its session fails.
+    document: u64,
+}
+
+/// How long the jobs may work in one frame.
+const JOB_SLICE: std::time::Duration = std::time::Duration::from_millis(12);
+
+fn start_job(app: &mut SoundApp, ctx: &egui::Context, req: &ControlRequest, id: &str, params: Value) -> Option<Value> {
+    match soundcraft_engine::jobs::start(&app.engine, id, &params) {
+        Ok(work) => {
+            app.jobs.push_back(RunningJob { id: id.to_string(), params, work, reply: req.reply.clone(), document: app.doc_epoch });
+            ctx.request_repaint();
+            None
+        }
+        Err(e) => Some(err(e.to_string())),
+    }
+}
+
+/// Advances the oldest running job for up to [`JOB_SLICE`], answering its request when it ends.
+pub fn step_jobs(app: &mut SoundApp, ctx: &egui::Context) {
+    let until = Instant::now() + JOB_SLICE;
+    while let Some(job) = app.jobs.front_mut() {
+        let step = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| job.work.step()));
+        let done = match step {
+            Ok(Ok(None)) => {
+                if Instant::now() >= until {
+                    break;
+                }
+                continue;
+            }
+            Ok(Ok(Some(done))) => Ok(done),
+            Ok(Err(e)) => Err(e.to_string()),
+            Err(_) => Err(format!("{} failed", job.id)),
+        };
+        let Some(job) = app.jobs.pop_front() else { break };
+        let reply = match done {
+            Err(e) => err(e),
+            Ok(_) if job.document != app.doc_epoch => err(format!("{}: the session changed while it ran", job.id)),
+            Ok(done) => match app.engine.execute_with(&job.id, &job.params, |e| soundcraft_engine::jobs::finish(e, done)) {
+                Ok(v) => ok(v),
+                Err(e) => err(e.to_string()),
+            },
+        };
+        let _ = job.reply.send(reply);
+        if Instant::now() >= until {
+            break;
+        }
+    }
+    if !app.jobs.is_empty() {
+        ctx.request_repaint();
+    }
+}
+
 fn key_from(name: &str) -> Option<egui::Key> {
     egui::Key::from_name(name).or(match name.to_ascii_lowercase().as_str() {
         "space" => Some(egui::Key::Space),
@@ -478,6 +538,9 @@ fn handle(app: &mut SoundApp, ctx: &egui::Context, req: &ControlRequest) -> Opti
         "engine.execute" | "command" => {
             let id = p.get("command").or_else(|| p.get("id")).and_then(Value::as_str).unwrap_or("");
             let params = p.get("params").cloned().unwrap_or(json!({}));
+            if soundcraft_engine::jobs::is_job(id) {
+                return start_job(app, ctx, req, id, params);
+            }
             match app.run(id, params) {
                 Ok(v) => ok(v),
                 Err(e) => err(e),

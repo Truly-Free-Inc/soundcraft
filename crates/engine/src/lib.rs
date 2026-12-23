@@ -18,6 +18,7 @@ pub mod feature_names;
 pub mod file_access;
 pub mod inspect;
 pub mod io;
+pub mod jobs;
 pub mod no_input;
 pub mod score;
 
@@ -212,6 +213,9 @@ pub struct Engine {
     pub last_selection: Option<(soundcraft_time::Range, Vec<TrackId>)>,
     /// Audio decoded off the UI thread, waiting for its `file.import_audio` (see `offer_import`).
     imports: Vec<io::DecodedImport>,
+    /// The sample rate each imported audio file had before it was converted to the session's
+    /// (by source id), for `assets.list`. Not saved: a reopened session no longer knows it.
+    pub(crate) original_rates: std::collections::HashMap<u64, u32>,
 }
 
 impl Default for Engine {
@@ -244,6 +248,7 @@ impl Engine {
             messages: Vec::new(),
             last_selection: None,
             imports: Vec::new(),
+            original_rates: std::collections::HashMap::new(),
         }
     }
 
@@ -310,6 +315,7 @@ impl Engine {
         self.undo.clear();
         self.redo.clear();
         self.last_selection = None;
+        self.original_rates.clear();
         self.revision = self.revision.wrapping_add(1);
         self.dirty = false;
     }
@@ -453,11 +459,27 @@ impl Engine {
         if spec.view {
             return self.execute_view(spec, params);
         }
+        self.run_spec(spec, id, params, |e| (spec.run)(e, params))
+    }
+
+    /// Runs command `id` with `run` in place of its own handler, with everything [`Engine::execute`]
+    /// does around it: its checks, one undo step for what `run` changes, rollback when it fails
+    /// or panics, and the journal. For a long command whose work was done elsewhere a slice at a
+    /// time (`jobs`), so applying its result is still one ordinary command.
+    pub fn execute_with(&mut self, id: &str, params: &Value, run: impl FnOnce(&mut Engine) -> Result<Value>) -> Result<Value> {
+        let spec = find_command(id).ok_or_else(|| EngineError::UnknownCommand(id.to_string()))?;
+        if self.blocked_while_recording(id) {
+            return Err(EngineError::Disabled(id.to_string(), "stop recording first".into()));
+        }
+        self.run_spec(spec, id, params, run)
+    }
+
+    fn run_spec(&mut self, spec: &CommandSpec, id: &str, params: &Value, run: impl FnOnce(&mut Engine) -> Result<Value>) -> Result<Value> {
         let before = Arc::clone(&self.doc);
         let rev = self.revision;
         let dirty = self.dirty;
         let side_effects = (self.clipboard.clone(), self.messages.clone(), self.transport_requests.clone(), self.last_selection.clone());
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (spec.run)(self, params)));
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(self)));
         let result = match result {
             Ok(r) => r,
             Err(p) => {

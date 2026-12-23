@@ -36,11 +36,58 @@ pub fn mono(ch: &[Vec<f32>]) -> Vec<f32> {
 
 /// `ch` mixed to mono and resampled to [`ANALYSIS_RATE`].
 pub fn analysis_signal(ch: &[Vec<f32>], sample_rate: u32) -> Vec<f32> {
-    let m = mono(ch);
-    if sample_rate == ANALYSIS_RATE || sample_rate == 0 {
-        return m;
+    let mut d = Downsampler::new(sample_rate);
+    d.feed(&mono(ch));
+    d.finish()
+}
+
+/// Brings a mono signal to [`ANALYSIS_RATE`] a piece at a time: an 8th-order low-pass at 4.5 kHz
+/// then linear interpolation. Cheaper than [`crate::offline::resample`] and good enough to
+/// analyse (aliases land above the chroma band), and it can be fed in any number of pieces.
+pub struct Downsampler {
+    step: f64,
+    filters: Option<[crate::biquad::Biquad; 4]>,
+    /// Input index of the next output sample.
+    next: f64,
+    seen: usize,
+    prev: f32,
+    out: Vec<f32>,
+}
+
+impl Downsampler {
+    pub fn new(from: u32) -> Self {
+        let from = if from == 0 { ANALYSIS_RATE } else { from };
+        let filters = (from > ANALYSIS_RATE).then(|| {
+            let q = [0.51, 0.60, 0.90, 2.56];
+            q.map(|q| crate::biquad::Biquad::design(crate::biquad::FilterType::LowPass, 4500.0, q, 0.0, from as f32))
+        });
+        Self { step: f64::from(from) / f64::from(ANALYSIS_RATE), filters, next: 0.0, seen: 0, prev: 0.0, out: Vec::new() }
     }
-    crate::offline::resample(&[m], sample_rate, ANALYSIS_RATE).into_iter().next().unwrap_or_default()
+
+    /// Feeds the next piece of the signal.
+    pub fn feed(&mut self, x: &[f32]) {
+        self.out.reserve((x.len() as f64 / self.step) as usize + 1);
+        for v in x {
+            let mut y = if v.is_finite() { *v } else { 0.0 };
+            if let Some(f) = &mut self.filters {
+                for b in f.iter_mut() {
+                    y = b.process_sample(y);
+                }
+            }
+            let g = self.seen as f64;
+            while self.next <= g {
+                let frac = (self.next - (g - 1.0)) as f32;
+                self.out.push(self.prev + (y - self.prev) * frac);
+                self.next += self.step;
+            }
+            self.prev = y;
+            self.seen += 1;
+        }
+    }
+
+    pub fn finish(self) -> Vec<f32> {
+        self.out
+    }
 }
 
 /// A Hann-windowed short-time Fourier transform of size `n` (a power of two) with one FFT plan,

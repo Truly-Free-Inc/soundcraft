@@ -39,7 +39,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "List Audio Assets",
             [],
             None,
-            "{} → {assets: [{id, name, channels, frames, sample_rate (Hz), duration_sec, loaded, clips}]} — the session's audio files (imported, recorded or rendered); clips counts the timeline clips that play each. Pass an id as `source` to sampler.load",
+            "{} → {assets: [{id, name, channels, frames, sample_rate (Hz), original_sample_rate, duration_sec, loaded, clips}]} — the session's audio files (imported, recorded or rendered); clips counts the timeline clips that play each. Imported audio is converted to the session's rate, so sample_rate is always the session's and frames count at it; original_sample_rate is the file's own rate (null when not known, e.g. after reopening). Pass an id as `source` to sampler.load",
             always,
             |e, _| {
                 let s = e.session();
@@ -55,7 +55,10 @@ pub fn specs() -> Vec<CommandSpec> {
                     .iter()
                     .map(|x| {
                         let secs = x.frames as f64 / f64::from(x.sample_rate.max(1));
-                        json!({"id": x.id, "name": x.name, "channels": x.channels, "frames": x.frames, "sample_rate": x.sample_rate, "duration_sec": secs, "loaded": s.pool.contains(x.id), "clips": uses(x.id)})
+                        json!({
+                            "id": x.id, "name": x.name, "channels": x.channels, "frames": x.frames, "sample_rate": x.sample_rate,
+                            "original_sample_rate": e.original_rates.get(&x.id.0), "duration_sec": secs, "loaded": s.pool.contains(x.id), "clips": uses(x.id),
+                        })
                     })
                     .collect();
                 Ok(json!({"assets": assets}))

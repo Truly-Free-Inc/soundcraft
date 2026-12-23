@@ -197,7 +197,9 @@ impl WebShell {
     fn handle(&mut self, purpose: Purpose, name: String, bytes: Vec<u8>, from_host: bool) {
         let _language = localization::enter(self.app.ui.language);
         let e = &mut self.app.engine;
-        let at = e.session().edit.selection.start.max(0);
+        // A file the hosting page sends goes at the session start on its new track; a file the user
+        // drops goes at the edit cursor, as drops do on the desktop.
+        let at = if from_host { 0 } else { e.session().edit.selection.start.max(0) };
         let result = match purpose {
             // Asks first when the open session has changes: the bytes wait for the answer.
             Purpose::Session => return soundcraft_ui_egui::dialogs::open_session_bytes(&mut self.app, name, bytes),

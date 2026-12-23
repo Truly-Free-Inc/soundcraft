@@ -929,3 +929,38 @@ fn shared_base64_retains_control_wire_bytes() {
         assert_eq!(craft_mime::base64::STANDARD.decode(&encoded).unwrap(), bytes[..len]);
     }
 }
+
+#[test]
+fn an_analysis_job_answers_later_while_other_requests_are_answered() {
+    let mut app = app();
+    let ctx = egui::Context::default();
+    warm(&mut app, &ctx);
+    // 60 s of clicks at 120 BPM: long enough to need many frames.
+    let x: Vec<f32> = (0..48_000 * 60).map(|i| if i % 24_000 < 240 { 0.5 * ((i % 24_000) as f32 * 0.3).sin() } else { 0.0 }).collect();
+    let buf = craft_audio::AudioBuffer { sample_rate: 48_000, channels: vec![x.clone(), x] };
+    let asset = soundcraft_engine::io::add_source(app.engine.session_mut(), "clicks", buf, None, soundcraft_model::FileFormat::Wav).0;
+    let (tx, rx) = channel();
+    app.control_rx = Some(rx);
+    let (analyze, analysis) = ControlRequest::new("engine.execute", json!({"command": "audio.analyze", "params": {"asset": asset}}));
+    tx.send(analyze).unwrap();
+    let _ = frame(&mut app, &ctx, raw_input(800.0, 600.0, 8192));
+    assert!(analysis.try_recv().is_err(), "a long analysis does not finish in one frame");
+    let (list, listed) = ControlRequest::new("engine.commands", json!({"filter": "audio."}));
+    tx.send(list).unwrap();
+    let _ = frame(&mut app, &ctx, raw_input(800.0, 600.0, 8192));
+    assert!(listed.try_recv().is_ok_and(|v| v["ok"] == true), "other requests are answered while it runs");
+    let mut frames = 0;
+    let reply = loop {
+        frames += 1;
+        let t = Instant::now();
+        let _ = frame(&mut app, &ctx, raw_input(800.0, 600.0, 8192));
+        assert!(t.elapsed() < Duration::from_millis(500), "a frame stays short");
+        if let Ok(v) = analysis.try_recv() {
+            break v;
+        }
+        assert!(frames < 10_000);
+    };
+    println!("analysis of 60 s answered after {frames} frames");
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert!(reply["result"]["tempo"]["bpm"].as_f64().is_some_and(|b| (b - 120.0).abs() < 2.0), "{}", reply["result"]["tempo"]);
+}

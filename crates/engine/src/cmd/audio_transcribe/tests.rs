@@ -165,3 +165,124 @@ fn separates_into_muted_tracks_that_sum_back_in_one_undo_step() {
     assert!(err2 < total * 1e-6, "bass + rest = harmonic");
     assert!(e.execute("audio.separate", &json!({"asset": a, "parts": ["vocals"]})).is_err());
 }
+
+/// A 16-bit WAV of mono `x` at `rate` Hz.
+fn wav(x: &[f32], rate: u32) -> Vec<u8> {
+    let buf = craft_audio::AudioBuffer { sample_rate: rate, channels: vec![x.to_vec()] };
+    craft_audio::encode(&buf, &craft_audio::EncodeOptions::new(craft_audio::EncodeFormat::Wav).with_bit_depth(craft_audio::BitDepth::Int16)).unwrap()
+}
+
+#[test]
+fn a_44k1_file_keeps_its_pitch_and_tempo_in_a_48k_session() {
+    let rate = 44_100.0f32;
+    // A4 (440 Hz) for 2 s, then clicks at 128 BPM for 20 s.
+    let mut x: Vec<f32> = (0..(2.0 * rate) as usize).map(|i| 0.4 * (std::f32::consts::TAU * 440.0 * i as f32 / rate).sin()).collect();
+    let period = 60.0 / 128.0;
+    let mut k = 0;
+    while k as f32 * period < 20.0 {
+        let at = (2.5 * rate + k as f32 * period * rate) as usize;
+        let click: Vec<f32> = (0..(0.03 * rate) as usize)
+            .map(|i| {
+                (std::f32::consts::TAU * 2000.0 * i as f32 / rate).sin() * (-(i as f32) / (0.004 * rate)).exp() * if k % 4 == 0 { 0.8 } else { 0.4 }
+            })
+            .collect();
+        if x.len() < at + click.len() {
+            x.resize(at + click.len(), 0.0);
+        }
+        for (d, s) in x[at..].iter_mut().zip(&click) {
+            *d += s;
+        }
+        k += 1;
+    }
+    let mut e = Engine::default();
+    assert_eq!(e.session().sample_rate.hz(), 48_000);
+    let r = crate::io::import_audio_bytes(&mut e, "test.wav", &wav(&x, 44_100), None, None, 0).unwrap();
+    let asset = r["source"].as_u64().unwrap();
+    let listed = e.execute("assets.list", &json!({})).unwrap();
+    let a = listed["assets"].as_array().unwrap().iter().find(|a| a["id"] == asset).unwrap().clone();
+    println!("44.1 kHz file in a 48 kHz session: assets.list says {a}");
+    assert_eq!((a["sample_rate"].as_u64(), a["original_sample_rate"].as_u64()), (Some(48_000), Some(44_100)));
+    let secs = a["duration_sec"].as_f64().unwrap();
+    assert!((secs - x.len() as f64 / 44_100.0).abs() < 0.01, "duration kept: {secs}");
+    let m = e.execute("audio.transcribe", &json!({"asset": asset, "part": "melody", "range": [57, 81], "endSec": 2.0})).unwrap();
+    let pitches: Vec<i64> = m["notes"].as_array().unwrap().iter().map(|n| n["pitch"].as_i64().unwrap()).collect();
+    println!("sine: pitches {pitches:?}");
+    assert!(!pitches.is_empty() && pitches.iter().all(|p| *p == 69), "A4 stays A4");
+    let t = e.execute("audio.analyze", &json!({"asset": asset, "startSec": 2.4, "chromagram": false, "sectionsImage": false})).unwrap();
+    let bpm = t["tempo"]["bpm"].as_f64().unwrap();
+    println!("clicks at 128 BPM read as {bpm}");
+    assert!((bpm - 128.0).abs() <= 1.0);
+}
+
+#[test]
+fn separated_regions_land_where_the_audio_sits() {
+    let mut x = tone(45.0, 6.0, 6, 0.3);
+    mix_at(&mut x, &clicks(120.0, 6.0, 0.5), 0.0);
+    let mut e = Engine::default();
+    let a = asset(&mut e, "loop", x.clone());
+    let r = e.execute("audio.separate", &json!({"asset": a, "startSec": 2.0, "endSec": 4.0, "parts": ["bass"]})).unwrap();
+    let clip = r["parts"][0]["clip"].as_u64().unwrap();
+    let start = e.session().find_clip(soundcraft_model::ClipId(clip)).unwrap().1.start;
+    assert_eq!(start, 96_000, "an asset region sits at its startSec");
+    let placed = crate::io::import_audio_bytes(&mut e, "loop.wav", &wav(&x, 48_000), None, None, 144_000).unwrap();
+    let c = placed["clip"].as_u64().unwrap();
+    let r = e.execute("audio.separate", &json!({"clip": c, "startSec": 1.0, "endSec": 3.0, "parts": ["percussive"]})).unwrap();
+    let clip = r["parts"][0]["clip"].as_u64().unwrap();
+    let start = e.session().find_clip(soundcraft_model::ClipId(clip)).unwrap().1.start;
+    assert_eq!(start, 144_000 + 48_000, "a clip region sits at the clip's position plus startSec");
+}
+
+#[test]
+fn bass_and_lead_stay_clean_in_a_busy_mix() {
+    // C – G – Am – F under clicks with low thumps, a bass line on the roots and a lead above.
+    let (mut x, _) = crate::cmd::audio_analysis::tests::song();
+    let roots = [36u8, 43, 45, 41];
+    let lead = [72u8, 74, 76, 79, 77, 76, 74, 72];
+    let mut bass_expected = Vec::new();
+    let mut lead_expected = Vec::new();
+    for bar in 0..16 {
+        let at = bar as f32 * 2.0;
+        let root = roots[bar % 4];
+        for half in 0..2 {
+            let t = at + half as f32;
+            mix_at(&mut x, &tone(f32::from(root), 0.9, 6, 0.35), t);
+            bass_expected.push((root, t, t + 0.9));
+        }
+        for (i, n) in lead.iter().enumerate().filter(|(i, _)| bar % 2 == 0 || *i < 4) {
+            let t = at + i as f32 * 0.25;
+            mix_at(&mut x, &tone(f32::from(*n), 0.22, 3, 0.25), t);
+            lead_expected.push((*n, t, t + 0.22));
+        }
+    }
+    let mut e = Engine::default();
+    let a = asset(&mut e, "mix", x);
+    let precision = |found: &[Value], expected: &[(u8, f32, f32)]| {
+        let ok = found
+            .iter()
+            .filter(|n| {
+                let mid = (n["startSec"].as_f64().unwrap() + n["endSec"].as_f64().unwrap()) / 2.0;
+                let real = expected
+                    .iter()
+                    .any(|(p, a, b)| f64::from(*a) <= mid && f64::from(*b) >= mid && (n["pitch"].as_i64().unwrap() - i64::from(*p)).abs() <= 1);
+                if !real {
+                    println!("  not real: pitch {} {}..{} confidence {}", n["pitch"], n["startSec"], n["endSec"], n["confidence"]);
+                }
+                real
+            })
+            .count();
+        (ok, found.len())
+    };
+    let b = e.execute("audio.transcribe", &json!({"asset": a, "part": "bass"})).unwrap();
+    let bn = b["notes"].as_array().unwrap();
+    let (near, exact) = hits(&bass_expected, bn);
+    let (good, total) = precision(bn, &bass_expected);
+    println!("bass in a mix: {near}/{} found ({exact} exact), {good}/{total} found notes are real ({})", bass_expected.len(), b["scaleSnap"]);
+    assert!(near * 10 >= bass_expected.len() * 7);
+    assert!(good * 10 >= total * 8, "few wrong bass notes");
+    let l = e.execute("audio.transcribe", &json!({"asset": a, "part": "melody"})).unwrap();
+    let ln = l["notes"].as_array().unwrap();
+    let (near, exact) = hits(&lead_expected, ln);
+    let (good, total) = precision(ln, &lead_expected);
+    println!("lead in a mix: {near}/{} found ({exact} exact), {good}/{total} found notes are real", lead_expected.len());
+    assert!(ln.iter().all(|n| (60..=84).contains(&n["pitch"].as_i64().unwrap())), "lead notes stay in C4–C6");
+}

@@ -8,9 +8,10 @@ use std::sync::OnceLock;
 
 mod aaf;
 mod analysis_images;
-mod audio_analysis;
+pub(crate) mod audio_analysis;
 mod audio_midi;
-mod audio_transcribe;
+pub(crate) mod audio_separate;
+pub(crate) mod audio_transcribe;
 mod audiosuite;
 mod auto_rename;
 mod clap;
@@ -171,6 +172,7 @@ pub fn command_specs() -> &'static [CommandSpec] {
         v.extend(preview::specs());
         v.extend(audio_analysis::specs());
         v.extend(audio_transcribe::specs());
+        v.extend(audio_separate::specs());
         v.extend(video::specs());
         v.extend(zoom_toggle::specs());
         v.extend(strip_silence::specs());

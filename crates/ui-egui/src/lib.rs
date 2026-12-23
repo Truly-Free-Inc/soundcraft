@@ -490,6 +490,8 @@ pub struct SoundApp {
     pub video: video_track::VideoPool,
     /// The Bounce Mix in progress, rendered a slice per frame.
     pub bounce: Option<soundcraft_engine::io::Bounce>,
+    /// Analysis commands in progress, a slice per frame, oldest first.
+    pub jobs: std::collections::VecDeque<control::RunningJob>,
     /// Audio files importing in the background (issue #597).
     pub imports: import::Imports,
     /// Test-only: owns the process-wide palette lock while this app exists, so frames painted

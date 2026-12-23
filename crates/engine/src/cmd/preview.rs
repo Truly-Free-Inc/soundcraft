@@ -129,79 +129,168 @@ pub(crate) fn mono<C: AsRef<[f32]>>(ch: &[C]) -> Vec<f32> {
 
 /// Level, loudness, clipping, balance and band energy of planar audio at `sr` Hz.
 pub(crate) fn measure<C: AsRef<[f32]>>(ch: &[C], sr: u32) -> Value {
-    let count: usize = ch.iter().map(|c| c.as_ref().len()).sum();
-    let (mut peak, mut sq, mut sum, mut clipped) = (0.0f32, 0.0f64, 0.0f64, 0u64);
-    for x in ch.iter().flat_map(|c| c.as_ref()) {
-        let a = x.abs();
-        peak = peak.max(a);
-        sq += f64::from(*x) * f64::from(*x);
-        sum += f64::from(*x);
-        if a >= 1.0 {
-            clipped += 1;
+    let mut m = Measurer::new(ch.len(), sr);
+    m.feed(ch, 0..ch.first().map_or(0, |c| c.as_ref().len()));
+    m.finish()
+}
+
+/// [`measure`] fed a range of frames at a time (ranges in order, without gaps).
+pub(crate) struct Measurer {
+    sr: u32,
+    meter: soundcraft_dsp::meter::LoudnessMeter,
+    stereo: bool,
+    peak: f32,
+    sq: f64,
+    sum: f64,
+    count: u64,
+    clipped: u64,
+    lr: f64,
+    ll: f64,
+    rr: f64,
+    short_max: f32,
+    bands: BandAcc,
+}
+
+impl Measurer {
+    pub fn new(channels: usize, sr: u32) -> Self {
+        Self {
+            sr,
+            meter: soundcraft_dsp::meter::LoudnessMeter::new(sr as f32, channels.max(1)),
+            stereo: channels == 2,
+            peak: 0.0,
+            sq: 0.0,
+            sum: 0.0,
+            count: 0,
+            clipped: 0,
+            lr: 0.0,
+            ll: 0.0,
+            rr: 0.0,
+            short_max: f32::NEG_INFINITY,
+            bands: BandAcc::new(sr),
         }
     }
-    let n = count.max(1) as f64;
-    let rms = soundcraft_dsp::gain_to_db((sq / n).sqrt() as f32);
-    let correlation = match ch {
-        [l, r] => {
-            let (l, r) = (l.as_ref(), r.as_ref());
-            let (mut lr, mut ll, mut rr) = (0.0f64, 0.0f64, 0.0f64);
-            for (a, b) in l.iter().zip(r) {
-                lr += f64::from(*a) * f64::from(*b);
-                ll += f64::from(*a) * f64::from(*a);
-                rr += f64::from(*b) * f64::from(*b);
+
+    /// Frames a caller should feed at once so loudness blocks stay aligned: a multiple of this.
+    pub fn block(&self) -> usize {
+        (self.sr as usize / 10).max(1)
+    }
+
+    pub fn feed<C: AsRef<[f32]>>(&mut self, ch: &[C], range: std::ops::Range<usize>) {
+        let part: Vec<&[f32]> = ch.iter().map(|c| c.as_ref().get(range.clone()).unwrap_or_default()).collect();
+        for x in part.iter().flat_map(|c| c.iter()) {
+            let a = x.abs();
+            self.peak = self.peak.max(a);
+            self.sq += f64::from(*x) * f64::from(*x);
+            self.sum += f64::from(*x);
+            self.count += 1;
+            if a >= 1.0 {
+                self.clipped += 1;
             }
-            if ll > 0.0 && rr > 0.0 { json!(lr / (ll * rr).sqrt()) } else { Value::Null }
         }
-        _ => Value::Null,
-    };
-    let mut meter = soundcraft_dsp::meter::LoudnessMeter::new(sr as f32, ch.len().max(1));
-    let block = (sr as usize / 10).max(1);
-    let frames = ch.first().map_or(0, |c| c.as_ref().len());
-    let mut short_max = f32::NEG_INFINITY;
-    let mut pos = 0;
-    while pos < frames {
-        let end = (pos + block).min(frames);
-        let chunk: Vec<Vec<f32>> = ch.iter().map(|c| c.as_ref().get(pos..end).unwrap_or_default().to_vec()).collect();
-        meter.process(&chunk, end - pos);
-        short_max = short_max.max(meter.short_term_lufs());
-        pos = end;
+        if let [l, r] = part.as_slice()
+            && self.stereo
+        {
+            for (a, b) in l.iter().zip(r.iter()) {
+                self.lr += f64::from(*a) * f64::from(*b);
+                self.ll += f64::from(*a) * f64::from(*a);
+                self.rr += f64::from(*b) * f64::from(*b);
+            }
+        }
+        let frames = part.first().map_or(0, |c| c.len());
+        let block = self.block();
+        let mut pos = 0;
+        while pos < frames {
+            let end = (pos + block).min(frames);
+            let chunk: Vec<Vec<f32>> = part.iter().map(|c| c.get(pos..end).unwrap_or_default().to_vec()).collect();
+            self.meter.process(&chunk, end - pos);
+            self.short_max = self.short_max.max(self.meter.short_term_lufs());
+            pos = end;
+        }
+        self.bands.feed(&mono(&part));
     }
-    json!({
-        "peakDbfs": db_or_null(soundcraft_dsp::gain_to_db(peak)),
-        "truePeakDbfs": db_or_null(meter.true_peak_db()),
-        "integratedLufs": db_or_null(meter.integrated_lufs()),
-        "shortTermMaxLufs": db_or_null(short_max),
-        "rmsDbfs": db_or_null(rms),
-        "clippedSamples": clipped,
-        "dcOffset": sum / n,
-        "stereoCorrelation": correlation,
-        "bandEnergyDb": bands(&mono(ch), sr),
-    })
+
+    pub fn finish(self) -> Value {
+        let n = self.count.max(1) as f64;
+        let rms = soundcraft_dsp::gain_to_db((self.sq / n).sqrt() as f32);
+        let correlation = if self.stereo && self.ll > 0.0 && self.rr > 0.0 { json!(self.lr / (self.ll * self.rr).sqrt()) } else { Value::Null };
+        json!({
+            "peakDbfs": db_or_null(soundcraft_dsp::gain_to_db(self.peak)),
+            "truePeakDbfs": db_or_null(self.meter.true_peak_db()),
+            "integratedLufs": db_or_null(self.meter.integrated_lufs()),
+            "shortTermMaxLufs": db_or_null(self.short_max),
+            "rmsDbfs": db_or_null(rms),
+            "clippedSamples": self.clipped,
+            "dcOffset": self.sum / n,
+            "stereoCorrelation": correlation,
+            "bandEnergyDb": self.bands.finish(),
+        })
+    }
 }
 
 /// Average energy per frequency band, from Hann-windowed FFT frames of the mono mix.
-pub(crate) fn bands(m: &[f32], sr: u32) -> Value {
-    const N: usize = 4096;
-    const EDGES: [(&str, f32, f32); 5] =
-        [("sub", 0.0, 60.0), ("low", 60.0, 250.0), ("lowMid", 250.0, 2000.0), ("highMid", 2000.0, 6000.0), ("high", 6000.0, f32::INFINITY)];
-    let mut power = [0.0f64; 5];
-    let mut frames = 0usize;
-    for chunk in m.chunks(N) {
-        let db = soundcraft_dsp::spectrum::magnitude_db(chunk, N);
-        for (k, d) in db.iter().enumerate() {
-            let hz = soundcraft_dsp::spectrum::bin_hz(k, N, sr as f32);
-            if let Some(b) = EDGES.iter().position(|(_, lo, hi)| hz >= *lo && hz < *hi) {
-                power[b] += 10f64.powf(f64::from(*d) / 10.0);
+const BAND_N: usize = 4096;
+const EDGES: [(&str, f32, f32); 5] =
+    [("sub", 0.0, 60.0), ("low", 60.0, 250.0), ("lowMid", 250.0, 2000.0), ("highMid", 2000.0, 6000.0), ("high", 6000.0, f32::INFINITY)];
+
+/// Band energies fed a piece of the mono signal at a time.
+pub(crate) struct BandAcc {
+    stft: soundcraft_dsp::analysis::Stft,
+    band_of: Vec<Option<usize>>,
+    power: [f64; 5],
+    frames: usize,
+    pending: Vec<f32>,
+}
+
+impl BandAcc {
+    pub fn new(sr: u32) -> Self {
+        let band_of = (0..=BAND_N / 2)
+            .map(|k| {
+                let hz = soundcraft_dsp::spectrum::bin_hz(k, BAND_N, sr as f32);
+                EDGES.iter().position(|(_, lo, hi)| hz >= *lo && hz < *hi)
+            })
+            .collect();
+        Self { stft: soundcraft_dsp::analysis::Stft::new(BAND_N, BAND_N), band_of, power: [0.0; 5], frames: 0, pending: Vec::new() }
+    }
+
+    fn frame(&mut self, x: &[f32]) {
+        let mags = self.stft.magnitudes(x, 0);
+        for (m, b) in mags.iter().zip(&self.band_of) {
+            if let Some(b) = b {
+                self.power[*b] += f64::from(m * m);
             }
         }
-        frames += 1;
+        self.frames += 1;
     }
-    let mut out = serde_json::Map::new();
-    for ((name, _, _), p) in EDGES.iter().zip(power) {
-        out.insert((*name).to_string(), db_or_null((10.0 * (p / frames.max(1) as f64).log10()) as f32));
+
+    pub fn feed(&mut self, x: &[f32]) {
+        let mut rest = x;
+        if !self.pending.is_empty() {
+            let take = (BAND_N - self.pending.len()).min(rest.len());
+            self.pending.extend_from_slice(&rest[..take]);
+            rest = &rest[take..];
+            if self.pending.len() == BAND_N {
+                let full = std::mem::take(&mut self.pending);
+                self.frame(&full);
+            }
+        }
+        let (chunks, remainder) = rest.as_chunks::<BAND_N>();
+        for c in chunks {
+            self.frame(c);
+        }
+        self.pending.extend_from_slice(remainder);
     }
-    Value::Object(out)
+
+    pub fn finish(mut self) -> Value {
+        if !self.pending.is_empty() {
+            let last = std::mem::take(&mut self.pending);
+            self.frame(&last);
+        }
+        let mut out = serde_json::Map::new();
+        for ((name, _, _), p) in EDGES.iter().zip(self.power) {
+            out.insert((*name).to_string(), db_or_null((10.0 * (p / self.frames.max(1) as f64).log10()) as f32));
+        }
+        Value::Object(out)
+    }
 }
 
 fn spectrogram(m: &[f32], sr: u32) -> std::result::Result<Vec<u8>, String> {

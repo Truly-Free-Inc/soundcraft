@@ -132,6 +132,7 @@ impl SoundApp {
             last_meter_block: f64::NEG_INFINITY,
             video: video_track::VideoPool::default(),
             bounce: None,
+            jobs: std::collections::VecDeque::new(),
             imports: import::Imports::default(),
             #[cfg(test)]
             _palette_lock: theme::lock_test_palette(),
@@ -201,6 +202,7 @@ impl SoundApp {
         // polling are per host frame.
         if ctx.current_pass_index() == 0 {
             bounce::step(self, ctx);
+            crate::control::step_jobs(self, ctx);
             import::step(self, ctx);
             updates_ui::tick(self, ctx);
         }

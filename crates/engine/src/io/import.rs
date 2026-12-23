@@ -199,7 +199,8 @@ fn place_import(
     let cid = s.new_clip_id();
     let stem = s.source(src).map(|x| x.name.clone()).unwrap_or_default();
     crate::edit::place_clip(s, track, Clip::audio(cid, stem, src, 0, at, frames));
-    Ok(json!({"track": track, "clip": cid, "source": src, "frames": frames, "channels": channels}))
+    e.original_rates.insert(src.0, file_rate);
+    Ok(json!({"track": track, "clip": cid, "source": src, "frames": frames, "channels": channels, "original_sample_rate": file_rate}))
 }
 
 /// Loads an audio file's bytes into an instrument track's Sampler as one undo step ("Load

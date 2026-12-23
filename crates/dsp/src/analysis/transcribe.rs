@@ -3,7 +3,7 @@
 //! where their energy lies in the spectrum.
 
 use super::harmony::Chord;
-use super::{ANALYSIS_RATE, Stft, hz_to_midi, separate};
+use super::{ANALYSIS_RATE, Stft, hz_to_midi, midi_to_hz, separate};
 
 /// A transcribed note: seconds from the start of the analysed audio.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -19,10 +19,46 @@ pub struct Note {
 /// Which line to follow.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Line {
-    /// 150 Hz – 1.6 kHz, from the harmonic part above 150 Hz.
+    /// A lead line in a register range (default C4–C6), from the harmonic part.
     Melody,
     /// 35 – 260 Hz, from the harmonic part low-passed at 250 Hz.
     Bass,
+}
+
+/// How a followed line is cleaned up.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LineOptions {
+    /// Lowest and highest MIDI note kept (melody: also the pitch range searched).
+    pub low: u8,
+    pub high: u8,
+    /// Notes below this confidence (0..1) are dropped.
+    pub min_confidence: f32,
+    /// In-key pitch classes: an off-key note whose pitch is ambiguous moves to the nearest one.
+    pub scale: Option<[bool; 12]>,
+    /// Low-frequency onset times (seconds): when given, a short note must start near one.
+    pub onsets: Option<Vec<f32>>,
+    /// Notes shorter than this (seconds) are dropped.
+    pub min_secs: f32,
+}
+
+impl LineOptions {
+    pub fn for_line(which: Line) -> Self {
+        match which {
+            Line::Melody => Self { low: 60, high: 84, min_confidence: 0.3, scale: None, onsets: None, min_secs: 0.06 },
+            // A kick drum's low thump is a short burst of pitch: bass notes must last.
+            Line::Bass => Self { low: 23, high: 60, min_confidence: 0.3, scale: None, onsets: None, min_secs: 0.1 },
+        }
+    }
+}
+
+/// The pitch classes of a major or natural minor key on `tonic` (minor also allows the raised 7th).
+pub fn scale(tonic: usize, minor: bool) -> [bool; 12] {
+    let steps: &[usize] = if minor { &[0, 2, 3, 5, 7, 8, 10, 11] } else { &[0, 2, 4, 5, 7, 9, 11] };
+    let mut out = [false; 12];
+    for s in steps {
+        out[(tonic + s) % 12] = true;
+    }
+    out
 }
 
 /// Fundamental frequency and aperiodicity (0 = perfectly periodic) of one frame.
@@ -66,61 +102,138 @@ struct Frame {
     rms: f32,
 }
 
-/// Follows one line of `x`, a mono signal at [`ANALYSIS_RATE`].
+/// Follows one line of `x`, a mono signal at [`ANALYSIS_RATE`], with default options.
 pub fn line(x: &[f32], which: Line) -> Vec<Note> {
-    let rate = ANALYSIS_RATE as f32;
-    let harmonic = separate::hpss(x, rate).harmonic;
-    let (sig, sr, size, hop, lo, hi) = match which {
-        Line::Bass => {
-            let low = separate::low_pass(&harmonic, 250.0, rate);
-            (low.iter().step_by(4).copied().collect::<Vec<f32>>(), rate / 4.0, 256, 32, 35.0, 260.0)
-        }
-        Line::Melody => {
-            let low = separate::low_pass(&harmonic, 150.0, rate);
-            (harmonic.iter().zip(&low).map(|(h, l)| h - l).collect(), rate, 512, 128, 150.0, 1600.0)
-        }
-    };
-    let count = if sig.len() >= size { (sig.len() - size) / hop + 1 } else { 0 };
-    let mut frames: Vec<Frame> = (0..count)
-        .map(|i| {
-            let f = &sig[i * hop..i * hop + size];
-            let rms = (f.iter().map(|v| v * v).sum::<f32>() / size as f32).sqrt();
-            match yin(f, sr, lo, hi) {
+    let harmonic = separate::hpss(x, ANALYSIS_RATE as f32).harmonic;
+    let opts = LineOptions::for_line(which);
+    let mut t = LineTracker::new(&harmonic, which, &opts);
+    t.process(0..t.frames());
+    t.finish(&opts)
+}
+
+/// Pitch tracking of one line, a range of frames at a time.
+pub struct LineTracker {
+    sig: Vec<f32>,
+    sr: f32,
+    size: usize,
+    hop: usize,
+    lo: f32,
+    hi: f32,
+    count: usize,
+    frames: Vec<Frame>,
+}
+
+impl LineTracker {
+    /// Prepares `harmonic` (the harmonic part of the signal, at [`ANALYSIS_RATE`]).
+    pub fn new(harmonic: &[f32], which: Line, opts: &LineOptions) -> Self {
+        let rate = ANALYSIS_RATE as f32;
+        let (sig, sr, size, hop, lo, hi) = match which {
+            Line::Bass => {
+                let low = separate::low_pass(harmonic, 250.0, rate);
+                (low.iter().step_by(4).copied().collect::<Vec<f32>>(), rate / 4.0, 256, 32, 35.0, 260.0)
+            }
+            Line::Melody => {
+                let (lo, hi) = (midi_to_hz(f32::from(opts.low) - 0.5), midi_to_hz(f32::from(opts.high) + 0.5).min(rate / 3.0));
+                let low = separate::low_pass(harmonic, lo * 0.75, rate);
+                let size = ((3.0 * rate / lo) as usize).clamp(256, 1024).next_power_of_two();
+                (harmonic.iter().zip(&low).map(|(h, l)| h - l).collect(), rate, size, 128, lo, hi)
+            }
+        };
+        let count = if sig.len() >= size { (sig.len() - size) / hop + 1 } else { 0 };
+        Self { sig, sr, size, hop, lo, hi, count, frames: Vec::with_capacity(count) }
+    }
+
+    pub fn frames(&self) -> usize {
+        self.count
+    }
+
+    /// Tracks frames in `range`; ranges must come in order without gaps.
+    pub fn process(&mut self, range: std::ops::Range<usize>) {
+        for i in range.start..range.end.min(self.count) {
+            let f = &self.sig[i * self.hop..i * self.hop + self.size];
+            let rms = (f.iter().map(|v| v * v).sum::<f32>() / self.size as f32).sqrt();
+            self.frames.push(match yin(f, self.sr, self.lo, self.hi) {
                 Some((hz, ap)) => Frame { midi: Some(hz_to_midi(hz)), ap, rms },
                 None => Frame { midi: None, ap: 1.0, rms },
-            }
-        })
-        .collect();
-    let loudest = frames.iter().map(|f| f.rms).fold(0.0f32, f32::max);
-    let gate = (0.05 * loudest).max(1e-4);
-    for f in &mut frames {
-        if f.ap > 0.25 || f.rms < gate {
-            f.midi = None;
+            });
         }
     }
-    segment(&frames, |i| (i * hop) as f32 / sr, size as f32 / sr, hop as f32 / sr)
+
+    /// The notes, cleaned up as `opts` says.
+    pub fn finish(mut self, opts: &LineOptions) -> Vec<Note> {
+        let loudest = self.frames.iter().map(|f| f.rms).fold(0.0f32, f32::max);
+        let gate = (0.05 * loudest).max(1e-4);
+        for f in &mut self.frames {
+            if f.ap > 0.25 || f.rms < gate {
+                f.midi = None;
+            }
+        }
+        let (hop, sr, size) = (self.hop as f32, self.sr, self.size as f32);
+        let notes = segment(&self.frames, |i| i as f32 * hop / sr, size / sr, hop / sr);
+        clean(notes, opts)
+    }
+}
+
+/// A note before clean-up: its fractional pitch and peak level too.
+struct Raw {
+    note: Note,
+    midi: f32,
+    peak: f32,
+}
+
+/// Drops notes outside the range or confidence, ungated short notes and drum bleed, and moves
+/// ambiguous off-key notes onto the scale.
+fn clean(notes: Vec<Raw>, o: &LineOptions) -> Vec<Note> {
+    let loudest = notes.iter().map(|n| n.peak).fold(0.0f32, f32::max);
+    notes
+        .into_iter()
+        .filter(|r| r.note.confidence >= o.min_confidence && r.peak >= 0.1 * loudest && r.note.end - r.note.start >= o.min_secs)
+        .filter(|r| {
+            let long = r.note.end - r.note.start >= 0.3;
+            long || o.onsets.as_ref().is_none_or(|on| on.iter().any(|t| r.note.start >= t - 0.04 && r.note.start <= t + 0.1))
+        })
+        .filter_map(|r| {
+            let mut n = r.note;
+            if let Some(sc) = &o.scale
+                && !sc[usize::from(n.pitch) % 12]
+            {
+                let nearest = [-1i16, 1]
+                    .iter()
+                    .map(|d| i16::from(n.pitch) + d)
+                    .filter(|p| (0..128).contains(p) && sc[(*p as usize) % 12])
+                    .min_by(|a, b| (f32::from(*a) - r.midi).abs().total_cmp(&(f32::from(*b) - r.midi).abs()));
+                if let Some(p) = nearest
+                    && ((f32::from(p) - r.midi).abs() <= 0.8 || n.confidence < 0.6)
+                {
+                    n.pitch = p as u8;
+                }
+            }
+            (o.low..=o.high).contains(&n.pitch).then_some(n)
+        })
+        .collect()
 }
 
 /// Joins voiced frames of a steady pitch into notes, splitting where the level jumps.
-fn segment(frames: &[Frame], at: impl Fn(usize) -> f32, size: f32, hop: f32) -> Vec<Note> {
+fn segment(frames: &[Frame], at: impl Fn(usize) -> f32, size: f32, hop: f32) -> Vec<Raw> {
     const MIN_FRAMES: usize = 4;
     let mut notes = Vec::new();
     let mut cur: Vec<usize> = Vec::new();
-    let close = |cur: &mut Vec<usize>, notes: &mut Vec<Note>| {
+    let close = |cur: &mut Vec<usize>, notes: &mut Vec<Raw>| {
         if cur.len() >= MIN_FRAMES {
             let mut ms: Vec<f32> = cur.iter().filter_map(|i| frames[*i].midi).collect();
             ms.sort_by(f32::total_cmp);
-            let pitch = ms.get(ms.len() / 2).copied().unwrap_or(60.0).round().clamp(0.0, 127.0) as u8;
+            let midi = ms.get(ms.len() / 2).copied().unwrap_or(60.0);
             let peak = cur.iter().map(|i| frames[*i].rms).fold(0.0f32, f32::max);
             let ap = cur.iter().map(|i| frames[*i].ap).sum::<f32>() / cur.len() as f32;
             let (first, last) = (cur[0], cur[cur.len() - 1]);
-            notes.push(Note {
+            let note = Note {
                 start: at(first) + size / 4.0,
                 end: at(last) + size * 0.75 + hop / 2.0,
-                pitch,
+                pitch: midi.round().clamp(0.0, 127.0) as u8,
                 velocity: (40.0 + 87.0 * (peak / 0.3).min(1.0)) as u8,
                 confidence: (1.0 - ap * 4.0).clamp(0.0, 1.0),
-            });
+            };
+            notes.push(Raw { note, midi, peak });
         }
         cur.clear();
     };
@@ -231,7 +344,11 @@ pub fn classify(b: &HitBands, max: &HitBands) -> Vec<(u8, f32)> {
 pub fn drums(x: Vec<f32>, sr: f32) -> Vec<Note> {
     let ch = vec![x];
     let hits = crate::offline::detect_transients(&ch, sr, 0.5);
-    let x = ch.first().map_or(&[][..], Vec::as_slice);
+    drum_notes(ch.first().map_or(&[][..], Vec::as_slice), sr, &hits)
+}
+
+/// Classifies the hits at sample positions `hits` of `x` (mono, full rate `sr`).
+pub fn drum_notes(x: &[f32], sr: f32, hits: &[usize]) -> Vec<Note> {
     let mut stft = Stft::new(((sr * 0.04) as usize).next_power_of_two(), 1);
     let bands: Vec<HitBands> = hits.iter().map(|h| hit_bands(x, sr, *h, &mut stft)).collect();
     let max = bands.iter().fold(HitBands::default(), |m, b| HitBands {

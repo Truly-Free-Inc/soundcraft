@@ -483,3 +483,15 @@ fn save_copy_leaves_the_open_session_alone() {
     assert!(from_copy.session().track_by_name("Extra").is_some());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn new_sessions_are_blank_unless_the_demo_is_asked_for() {
+    let mut e = crate::demo::demo_engine();
+    e.execute("session.new", &serde_json::json!({})).unwrap();
+    let blank = e.session().tracks.len();
+    e.execute("session.new", &serde_json::json!({"template": "blank"})).unwrap();
+    assert_eq!(e.session().tracks.len(), blank, "blank is the default");
+    e.execute("session.new", &serde_json::json!({"template": "demo"})).unwrap();
+    assert!(e.session().tracks.len() > blank);
+    assert!(e.execute("session.new", &serde_json::json!({"template": "starter"})).is_err());
+}
