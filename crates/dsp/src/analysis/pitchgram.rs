@@ -204,21 +204,22 @@ impl BassTracker {
     /// MIDI notes `lo..=hi`: the note whose first five harmonics carry the most energy. Returns
     /// the note and its weighted harmonic magnitude (a full-scale sine ≈ 1).
     pub fn pitch(&mut self, x: &[f32], centre: usize, lo: u8, hi: u8) -> Option<(u8, f32)> {
+        self.pitch_without(x, centre, lo, hi, None)
+    }
+
+    /// [`BassTracker::pitch`], first taking `floor = (hz, magnitudes)` off the spectrum: a pitched
+    /// kick drum's tail, which would otherwise read as a bass note on every beat. `magnitudes` are
+    /// the [`BassTracker::band`] bins around `hz`.
+    pub fn pitch_without(&mut self, x: &[f32], centre: usize, lo: u8, hi: u8, floor: Option<(f32, &[f32])>) -> Option<(u8, f32)> {
+        self.analyse(x, centre);
         let m = self.buf.len();
-        for (i, b) in self.buf.iter_mut().enumerate() {
-            *b = if i < BASS_N {
-                let v = (centre + i).checked_sub(BASS_N / 2).and_then(|a| x.get(a)).copied().unwrap_or(0.0);
-                Complex::new(v * self.window[i], 0.0)
-            } else {
-                Complex::new(0.0, 0.0)
-            };
-        }
-        self.fft.process(&mut self.buf);
-        let scale = 4.0 / BASS_N as f32;
-        for (s, c) in self.spec.iter_mut().zip(&self.buf) {
-            *s = c.norm() * scale;
-        }
         let sr = ANALYSIS_RATE as f32;
+        if let Some((hz, mags)) = floor {
+            let first = ((hz * m as f32 / sr).round() as usize).saturating_sub(mags.len() / 2);
+            for (s, f) in self.spec.iter_mut().skip(first).zip(mags) {
+                *s = (*s - f).max(0.0);
+            }
+        }
         let at = |hz: f32| {
             let pos = hz * m as f32 / sr;
             // The peak near `pos`: zero-padding four times leaves a partial within two bins.
@@ -234,6 +235,38 @@ impl BassTracker {
             })
             .filter(|(_, s)| *s > 0.0)
             .max_by(|a, b| a.1.total_cmp(&b.1))
+    }
+
+    /// The strongest spectral peak between `lo_hz` and `hi_hz` around sample `centre`: (Hz, magnitude).
+    pub fn peak(&mut self, x: &[f32], centre: usize, lo_hz: f32, hi_hz: f32) -> Option<(f32, f32)> {
+        self.analyse(x, centre);
+        let hz_per = ANALYSIS_RATE as f32 / self.buf.len() as f32;
+        let (a, b) = ((lo_hz / hz_per) as usize, (hi_hz / hz_per).ceil() as usize);
+        self.spec.iter().enumerate().take(b + 1).skip(a).max_by(|x, y| x.1.total_cmp(y.1)).map(|(k, m)| (k as f32 * hz_per, *m))
+    }
+
+    /// The magnitudes of the `2 × half + 1` bins centred on `hz` around sample `centre`.
+    pub fn band(&mut self, x: &[f32], centre: usize, hz: f32, half: usize) -> Vec<f32> {
+        self.analyse(x, centre);
+        let first = ((hz * self.buf.len() as f32 / ANALYSIS_RATE as f32).round() as usize).saturating_sub(half);
+        (first..=first + 2 * half).map(|k| self.spec.get(k).copied().unwrap_or(0.0)).collect()
+    }
+
+    /// The magnitude spectrum of the window around `centre`, into `self.spec`.
+    fn analyse(&mut self, x: &[f32], centre: usize) {
+        for (i, b) in self.buf.iter_mut().enumerate() {
+            *b = if i < BASS_N {
+                let v = (centre + i).checked_sub(BASS_N / 2).and_then(|a| x.get(a)).copied().unwrap_or(0.0);
+                Complex::new(v * self.window[i], 0.0)
+            } else {
+                Complex::new(0.0, 0.0)
+            };
+        }
+        self.fft.process(&mut self.buf);
+        let scale = 4.0 / BASS_N as f32;
+        for (s, c) in self.spec.iter_mut().zip(&self.buf) {
+            *s = c.norm() * scale;
+        }
     }
 }
 

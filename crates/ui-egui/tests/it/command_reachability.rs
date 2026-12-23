@@ -40,6 +40,7 @@ const KNOWN_UNREACHED: &[&str] = &[
 const AGENT_ONLY: &[&str] = &[
     "audio.separate",
     "audio.transcribe",
+    "clip.place",
     "instrument.load_preset",
     "library.load",
     "midi.notes_add",

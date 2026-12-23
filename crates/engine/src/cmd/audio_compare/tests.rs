@@ -311,3 +311,104 @@ fn rejects_bad_requests() {
         assert!(e.execute("audio.compare", &p).is_err(), "{p}");
     }
 }
+
+/// A big-room kick: a sine falling from 160 Hz to A♭1 (52 Hz) with a long tail.
+fn tonal_kick() -> Vec<f32> {
+    let mut phase = 0.0f32;
+    (0..(0.6 * SR) as usize)
+        .map(|i| {
+            let t = i as f32 / SR;
+            let f = 52.0 + 108.0 * (-t / 0.03).exp();
+            phase += TAU * f / SR;
+            phase.sin() * 0.9 * (-t / 0.35).exp()
+        })
+        .collect()
+}
+
+/// Eight bars at [`BPM`]: the tonal kick on every beat over a sustained saw bass on `bass_note`.
+fn kick_and_bass(bass_note: f32) -> Vec<f32> {
+    let beat = 60.0 / BPM;
+    let secs = 8.0 * 4.0 * beat;
+    let mut x = tone(bass_note, secs, 4, 0.25);
+    let k = tonal_kick();
+    for b in 0..32 {
+        mix_at(&mut x, &k, b as f32 * beat);
+    }
+    x
+}
+
+#[test]
+fn the_bass_follows_the_bass_line_not_a_pitched_kick() {
+    let mut e = Engine::default();
+    let secs = 8.0 * 4.0 * 60.0 / f64::from(BPM);
+    let reference = asset(&mut e, "ref", kick_and_bass(38.0));
+    let same = asset(&mut e, "same", kick_and_bass(38.0));
+    let other = asset(&mut e, "other", kick_and_bass(41.0));
+    let pin = |a: u64| json!({"asset": a, "startSec": 0.0, "endSec": secs, "bpm": BPM, "downbeatSec": 0.0});
+    let cmp = |e: &mut Engine, c: u64, src: &str| {
+        e.execute("audio.compare", &json!({"reference": pin(reference), "candidate": pin(c), "image": false, "bassSource": src})).unwrap()
+    };
+    let r = cmp(&mut e, same, "auto");
+    let refs: Vec<String> = r["bars"].as_array().unwrap().iter().map(|b| b["bass"]["ref"].as_str().unwrap_or("-").to_string()).collect();
+    println!("kick + D2 vs itself: bass agreement {}, reference bass per bar {refs:?}", r["overall"]["bass"]);
+    assert!(refs.iter().filter(|n| *n == "D2").count() >= 6, "the bass reads D2, not the kick: {refs:?}");
+    assert!(r["overall"]["bass"].as_f64().unwrap() >= 0.8, "{}", r["overall"]);
+    let r = cmp(&mut e, other, "auto");
+    println!("kick + D2 vs kick + F2: bass agreement {}", r["overall"]["bass"]);
+    assert!(r["overall"]["bass"].as_f64().unwrap() <= 0.4, "a different bass line disagrees: {}", r["overall"]);
+    let full = cmp(&mut e, same, "full");
+    let full_refs: Vec<String> = full["bars"].as_array().unwrap().iter().map(|b| b["bass"]["ref"].as_str().unwrap_or("-").to_string()).collect();
+    println!("bassSource full reads {full_refs:?}");
+    let table = e
+        .execute("audio.table", &json!({"asset": reference, "startSec": 0.0, "endSec": secs, "bpm": BPM, "downbeatSec": 0.0, "resolution": "beat"}))
+        .unwrap();
+    let rows = table["rows"].as_array().unwrap();
+    let d2 = rows.iter().filter(|r| r["bass"][0] == "D2").count();
+    let read: Vec<&str> = rows.iter().map(|r| r["bass"][0].as_str().unwrap_or("-")).collect();
+    println!("audio.table: {d2}/{} beats read D2: {read:?}", rows.len());
+    assert!(d2 * 10 >= rows.len() * 8);
+}
+
+#[test]
+fn one_rendered_part_scores_against_its_stem() {
+    let mut e = Engine::default();
+    e.execute("event.tempo", &json!({"bpm": BPM})).unwrap();
+    let bar = |e: &Engine, b: i64| e.session().parse_position(&format!("{b}|1|000"), soundcraft_time::TimeFormat::BarsBeats).unwrap();
+    // A bass track (one note per bar) and a drum track (kick on every beat), four bars.
+    e.execute("track.new", &json!({"kind": "instrument"})).unwrap();
+    let bass = e.session().tracks.last().unwrap().id.0;
+    e.execute("instrument.load_preset", &json!({"track": bass, "preset": "sub_bass"})).unwrap();
+    let roots = [38, 41, 43, 36];
+    let notes: Vec<Value> = roots.iter().enumerate().map(|(i, n)| json!({"pitch": n, "start_ticks": i * 3840, "length_ticks": 3600})).collect();
+    e.execute("midi.new_clip", &json!({"track": bass, "start": 0, "notes": notes})).unwrap();
+    e.execute("track.new", &json!({"kind": "instrument"})).unwrap();
+    let drums = e.session().tracks.last().unwrap().id.0;
+    e.execute("mix.instrument", &json!({"track": drums, "plugin": "drum_synth"})).unwrap();
+    let kicks: Vec<Value> = (0..16).map(|b| json!({"pitch": 36, "start_ticks": b * 960, "length_ticks": 240})).collect();
+    e.execute("midi.new_clip", &json!({"track": drums, "start": 0, "notes": kicks})).unwrap();
+    // The "stem": the bass track alone, rendered and imported as an asset.
+    let mut solo = e.session().clone();
+    for t in &mut solo.tracks {
+        t.mixer.solo = t.id.0 == bass;
+    }
+    let stem = soundcraft_mix::render_range(&solo, soundcraft_time::Range::new(0, bar(&e, 5)), 512);
+    let a = crate::io::add_source(
+        e.session_mut(),
+        "bass stem",
+        craft_audio::AudioBuffer { sample_rate: 48_000, channels: stem },
+        None,
+        soundcraft_model::FileFormat::Wav,
+    )
+    .0;
+    let secs = bar(&e, 5) as f64 / 48_000.0;
+    let reference = json!({"asset": a, "startSec": 0.0, "endSec": secs, "bpm": BPM, "downbeatSec": 0.0});
+    let score = |e: &mut Engine, render: Value| {
+        let r = e.execute("audio.compare", &json!({"reference": reference, "candidate": {"render": render, "startBar": 1}, "image": false})).unwrap();
+        println!("{render}: overall {}", r["overall"]);
+        r["overall"].clone()
+    };
+    let part = score(&mut e, json!({"source": "tracks", "tracks": [bass]}));
+    let mix = score(&mut e, json!({"source": "master"}));
+    assert!(part["bass"].as_f64().unwrap() >= 0.8, "the bass part matches its stem: {part}");
+    assert!(part["score"].as_f64().unwrap() > mix["score"].as_f64().unwrap(), "the part alone scores above the whole mix");
+}

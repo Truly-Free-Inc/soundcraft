@@ -289,14 +289,32 @@ pub(crate) fn layer(id: &str, p: &Value) -> Result<Option<Layer>> {
     })
 }
 
+/// What the bass tracker reads: the harmonic part below 200 Hz (`auto`, `harmonic`), so a drum's
+/// thump and click stay out, or the `full` signal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BassSource {
+    Harmonic,
+    Full,
+}
+
+pub(crate) fn bass_source(id: &str, p: &Value) -> Result<BassSource> {
+    Ok(match str_param(p, "bassSource") {
+        None | Some("auto" | "harmonic") => BassSource::Harmonic,
+        Some("full") => BassSource::Full,
+        Some(other) => return Err(bad(id, format!("`bassSource` `{other}`: use auto, harmonic or full"))),
+    })
+}
+
 /// The features of one signal.
 pub(crate) struct Features {
     /// Seconds.
     pub len: f64,
     /// Piano roll of the pitched layer (harmonic unless asked otherwise).
     pub pitch: Pitchgram,
-    /// That layer at [`ANALYSIS_RATE`], for the bass tracker.
-    pub tonal: Vec<f32>,
+    /// What the bass tracker reads ([`BassSource`]), at [`ANALYSIS_RATE`].
+    pub bass: Vec<f32>,
+    /// A pitched kick drum's tail as the bass tracker hears it.
+    pub kick_tail: Option<KickTail>,
     /// Drum lanes of the percussive part.
     pub drums: Lanes,
     /// Band power of the whole signal (its lanes are unused).
@@ -309,8 +327,9 @@ fn rate(x: &[f32], from: u32, to: u32) -> Vec<f32> {
     soundcraft_dsp::offline::resample(&[x.to_vec()], from, to).into_iter().next().unwrap_or_default()
 }
 
-/// Separates `sig` and computes every feature; `pitched` picks the layer the piano roll reads.
-pub(crate) fn features(sig: &Signal, pitched: Layer) -> Features {
+/// Separates `sig` and computes every feature; `pitched` picks the layer the piano roll reads and
+/// `bass` what the bass tracker reads.
+pub(crate) fn features(sig: &Signal, pitched: Layer, bass: BassSource) -> Features {
     let full = rate(&sig.mono, sig.sr, LANE_RATE);
     let parts = separate::hpss(&full, LANE_RATE as f32);
     let tonal_full = match pitched {
@@ -320,7 +339,81 @@ pub(crate) fn features(sig: &Signal, pitched: Layer) -> Features {
         Layer::Bass => separate::low_pass(&parts.harmonic, separate::BASS_HZ, LANE_RATE as f32),
     };
     let tonal = rate(&tonal_full, LANE_RATE, ANALYSIS_RATE);
-    Features { len: sig.secs(), pitch: pitchgram::pitchgram(&tonal), tonal, drums: lanes::lanes(&parts.percussive), whole: lanes::lanes(&full), full }
+    let bass = match bass {
+        BassSource::Harmonic => rate(&separate::low_pass(&parts.harmonic, separate::BASS_HZ, LANE_RATE as f32), LANE_RATE, ANALYSIS_RATE),
+        BassSource::Full => rate(&full, LANE_RATE, ANALYSIS_RATE),
+    };
+    let drums = lanes::lanes(&parts.percussive);
+    let kick_tail = kick_tail(&drums, &bass);
+    Features { len: sig.secs(), pitch: pitchgram::pitchgram(&tonal), bass, kick_tail, drums, whole: lanes::lanes(&full), full }
+}
+
+/// A pitched kick drum's tail: its frequency, its hits (seconds) and its spectrum around that
+/// frequency by time since a hit, as the bass tracker's window sees it.
+pub(crate) struct KickTail {
+    hz: f32,
+    hits: Vec<f32>,
+    /// Bins around `hz` at [`LAG_FROM`] + i × [`LAG_STEP`] seconds after a hit (median over hits).
+    bands: Vec<Vec<f32>>,
+}
+
+const LAG_FROM: f32 = -0.2;
+const LAG_STEP: f32 = 0.05;
+const LAGS: usize = 17;
+/// Bins either side of the kick's frequency to take off: a long window's main lobe and the
+/// tail's glide reach well past the peak bin, while a bass note a few semitones up stays clear.
+const KICK_BINS: usize = 16;
+
+impl KickTail {
+    /// The kick's spectrum for a bass window centred at `t` seconds, by the time since the last hit
+    /// before it.
+    fn floor(&self, t: f32) -> Option<(f32, Vec<f32>)> {
+        let last = self.hits.iter().rev().find(|h| **h <= t - LAG_FROM)?;
+        let pos = ((t - last - LAG_FROM) / LAG_STEP).clamp(0.0, (LAGS - 1) as f32);
+        let (i, f) = (pos as usize, pos.fract());
+        let a = self.bands.get(i)?;
+        let b = self.bands.get(i + 1).unwrap_or(a);
+        Some((self.hz, a.iter().zip(b).map(|(a, b)| a + (b - a) * f).collect()))
+    }
+}
+
+/// A big-room kick's long pitched tail: the low peak 120 ms after the kick drum's hits, when the
+/// hits agree on it and its level rises and falls with them (a held bass note stays level), and
+/// its spectrum by time since a hit. Needs four hits or more.
+fn kick_tail(drums: &Lanes, bass: &[f32]) -> Option<KickTail> {
+    let top = drums.kick.iter().copied().fold(0.0f32, f32::max);
+    let hits: Vec<f32> = drums.onsets(lanes::Lane::Kick, top * 0.3).into_iter().map(|(t, _)| t).collect();
+    if hits.len() < 4 {
+        return None;
+    }
+    let at = |t: f32| (t.max(0.0) * ANALYSIS_RATE as f32) as usize;
+    let mut tr = BassTracker::default();
+    let mut peaks: Vec<f32> = hits.iter().take(64).filter_map(|h| tr.peak(bass, at(h + 0.12), 30.0, 130.0)).map(|p| p.0).collect();
+    peaks.sort_by(f32::total_cmp);
+    let hz = *peaks.get(peaks.len() / 2)?;
+    // The hits agree when most peaks sit within a semitone of the median.
+    if peaks.iter().filter(|h| (*h / hz).log2().abs() < 1.0 / 12.0).count() * 3 < peaks.len() * 2 {
+        return None;
+    }
+    let bands: Vec<Vec<f32>> = (0..LAGS)
+        .map(|i| {
+            let lag = LAG_FROM + i as f32 * LAG_STEP;
+            let each: Vec<Vec<f32>> = hits.iter().take(64).map(|h| tr.band(bass, at(h + lag), hz, KICK_BINS)).collect();
+            (0..=2 * KICK_BINS)
+                .map(|k| {
+                    let mut v: Vec<f32> = each.iter().map(|b| b[k]).collect();
+                    v.sort_by(f32::total_cmp);
+                    v[v.len() / 2]
+                })
+                .collect()
+        })
+        .collect();
+    let centre: Vec<f32> = bands.iter().map(|b| b[KICK_BINS]).collect();
+    let (lo, hi) = centre.iter().fold((f32::MAX, 0.0f32), |(lo, hi), v| (lo.min(*v), hi.max(*v)));
+    if hi < lo * 1.3 {
+        return None;
+    }
+    Some(KickTail { hz, hits, bands })
 }
 
 /// Mean notes (magnitude per semitone from MIDI_LO) over `a..b` seconds.
@@ -352,7 +445,14 @@ pub(crate) fn chroma_of(notes: &[f32]) -> [f32; 12] {
 /// Strongest bass note around each of `centres` (local seconds), or `None` where nothing sounds.
 pub(crate) fn bass_at(f: &Features, centres: &[f64]) -> Vec<Option<(u8, f32)>> {
     let mut t = BassTracker::default();
-    centres.iter().map(|c| t.pitch(&f.tonal, (c * f64::from(ANALYSIS_RATE)).max(0.0) as usize, BASS_LO, BASS_HI)).collect()
+    centres
+        .iter()
+        .map(|c| {
+            let floor = f.kick_tail.as_ref().and_then(|k| k.floor(*c as f32));
+            let floor = floor.as_ref().map(|(hz, b)| (*hz, b.as_slice()));
+            t.pitch_without(&f.bass, (c * f64::from(ANALYSIS_RATE)).max(0.0) as usize, BASS_LO, BASS_HI, floor)
+        })
+        .collect()
 }
 
 /// RMS level of `full` over `a..b` seconds, dBFS, `None` in silence.

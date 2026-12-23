@@ -39,7 +39,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Audio Table",
             [],
             None,
-            "{clip | asset | render, startSec, endSec (at most 60 s), resolution?: beat|16th (16th), register?: \"C4-C6\", grid?, bpm?, downbeatSec?, beatsPerBar?} → {source, grid, resolution, columns, rows: [{bar, beat, s (sixteenth 1-4), sec, pc: [[pitch class, strength], …] (top 3), bass: [note, strength] | null, reg: [[note, strength], …] (up to 3 strongest notes in the register), kick, snare, hat}], rowCount, totalSlots, truncated} — at most 512 rows (truncated says when more slots exist: read the rest with a later startSec). Strengths are 0..1 relative to the strongest of their kind in the window. Pitch classes come from the harmonic part between C2 and C7; bass is the strongest note C1..C3 by harmonic summation (null where none sounds); drums from the percussive part. Changes nothing",
+            "{clip | asset | render, startSec, endSec (at most 60 s), resolution?: beat|16th (16th), register?: \"C4-C6\", bassSource?: auto|harmonic|full (as audio.compare: auto reads the bass from the harmonic part below 200 Hz without a pitched kick's tail), grid?, bpm?, downbeatSec?, beatsPerBar?} → {source, grid, resolution, columns, rows: [{bar, beat, s (sixteenth 1-4), sec, pc: [[pitch class, strength], …] (top 3), bass: [note, strength] | null, reg: [[note, strength], …] (up to 3 strongest notes in the register), kick, snare, hat}], rowCount, totalSlots, truncated} — at most 512 rows (truncated says when more slots exist: read the rest with a later startSec). Strengths are 0..1 relative to the strongest of their kind in the window. Pitch classes come from the harmonic part between C2 and C7; bass is the strongest note C1..C3 by harmonic summation (null where none sounds); drums from the percussive part. Changes nothing",
             always,
             table
         ),
@@ -295,7 +295,7 @@ fn table(e: &mut Engine, p: &Value) -> Result<Value> {
     };
     let sig = signal(e, id, p, MAX_TABLE_SECS)?;
     let g = grid(e, id, &sig, p)?;
-    let f = perception::features(&sig, Layer::Harmonic);
+    let f = perception::features(&sig, Layer::Harmonic, perception::bass_source(id, p)?);
     let all = g.slots(f.len, sixteenths);
     let slots = &all[..all.len().min(MAX_ROWS)];
     let mut rows = rows(&f, slots, register);
