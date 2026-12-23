@@ -50,10 +50,9 @@ pub(crate) fn open_session_linked(e: &mut Engine, path: &Path, links: &Path) -> 
     let mut missing = Vec::new();
     let mut files = DecodedFiles::new();
     for src in &s.sources {
-        let decoded =
-            stored_path(&src.path, links).map_err(|why| format!("{}: {why}", src.path)).and_then(|p| {
-                decode_file(&mut files, &p, s.sample_rate.hz(), crate::cmd::wavetable::is_table(src))
-            });
+        let decoded = stored_path(&src.path, links)
+            .map_err(|why| format!("{}: {why}", src.path))
+            .and_then(|p| decode_file(&mut files, &p, s.sample_rate.hz(), crate::cmd::wavetable::is_table(src)));
         match decoded {
             Ok(audio) => s.pool.insert(src.id, audio),
             Err(err) => missing.push(err),
