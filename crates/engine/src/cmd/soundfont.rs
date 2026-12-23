@@ -97,8 +97,8 @@ fn asset(id: &str, p: &Value) -> Result<(u32, Arc<Font>)> {
 
 fn instrument_track(e: &Engine, id: &str, p: &Value) -> Result<TrackId> {
     let t = tracks_required(e, id, p)?.first().copied().ok_or_else(|| bad(id, "no track"))?;
-    if e.session().track(t).map(|tr| tr.kind) != Some(TrackKind::Instrument) {
-        return Err(bad(id, "only instrument tracks have an instrument"));
+    if let Some(tr) = e.session().track(t).filter(|tr| tr.kind != TrackKind::Instrument) {
+        return Err(bad(id, super::not_instrument_track(t, &tr.name, tr.kind, "soundfont")));
     }
     Ok(t)
 }

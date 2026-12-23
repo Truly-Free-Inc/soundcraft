@@ -50,7 +50,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Capture Wavetable From Audio",
             [],
             None,
-            "{clip: audio clip id | asset: source id from assets.list, startSec?, endSec? (seconds into the clip or asset; at most 60 s), frames: 1..256, method?: cycle|spread (spread), fundamental?: note name (A2, C#4, Eb3) | Hz (number or \"220Hz\") — found by pitch detection when left out, normalize?: true (each frame to peak 1), name?, track?, osc?: 1|2} → {table: \"asset:N\", asset, name, frames, fundamentalHz (median), frameHz: {min, max}, framesAtSec: [s from startSec], source: {clip, asset, startSec, endSec, durationSec, sampleRate}, framesPngBase64 (up to 16 frames as small waveform plots, 4 per row), track?, osc?} — cuts single cycles out of audio: each frame is one period at the fundamental, resampled to 2048 samples (averaged over up to 4 periods with spread). cycle takes consecutive periods from startSec; spread takes frames evenly across the region, so the table evolves like the source. Best on a monophonic, steadily pitched part (a separated lead stem); errors when no pitch is found and no fundamental is given. With track the track plays it at once (as wavetable.set). Saved with the session as a mono source; one undo step",
+            "{clip: audio clip id | asset: source id from assets.list, startSec?, endSec? (seconds into the clip or asset; at most 60 s), frames: 1..256, method?: cycle|spread (spread), fundamental?: note name (A2, C#4, Eb3) | Hz (number or \"220Hz\") — found by pitch detection when left out, normalize?: true (each frame to peak 1), name?, track?, osc?: 1|2} → {table: \"asset:N\", asset, name, frames, fundamentalHz (median), frameHz: {min, max}, framesAtSec: [s from startSec], source: {clip, asset, startSec, endSec, durationSec, sampleRate}, framesPngBase64 (up to 16 frames as small waveform plots, 4 per row), track?, osc?} — cuts single cycles out of audio: each frame is one period at the fundamental, resampled to 2048 samples (averaged over up to 4 periods with spread). cycle takes consecutive periods from startSec; spread takes frames evenly across the region, so the table evolves like the source. Best on a monophonic, steadily pitched part (a separated lead stem); errors when no pitch is found and no fundamental is given. With track (an instrument track; it becomes a wavetable_synth if it isn't one) the track plays it at once (as wavetable.set); leave out track to only make the table. Saved with the session as a mono source; one undo step",
             always,
             capture_cmd
         ),
@@ -59,7 +59,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Wavetable From Harmonics",
             [],
             None,
-            "{harmonics: [[amp of harmonic 1, 2, …] per frame] (1..256 frames, up to 512 harmonics each, amplitudes as sine partials; 1/h is a saw), phases?: [[radians] per frame], normalize?: true (each frame to peak 1), name?, track?, osc?: 1|2} → {table: \"asset:N\", asset, name, frames, framesPngBase64, track?, osc?} — designs a table numerically; frames morph in order as the oscillator's position moves. With track the track plays it at once (as wavetable.set). One undo step",
+            "{harmonics: [[amp of harmonic 1, 2, …] per frame] (1..256 frames, up to 512 harmonics each, amplitudes as sine partials; 1/h is a saw), phases?: [[radians] per frame], normalize?: true (each frame to peak 1), name?, track?, osc?: 1|2} → {table: \"asset:N\", asset, name, frames, framesPngBase64, track?, osc?} — designs a table numerically; frames morph in order as the oscillator's position moves. With track (an instrument track; it becomes a wavetable_synth if it isn't one) the track plays it at once (as wavetable.set); leave out track to only make the table. One undo step",
             always,
             from_harmonics
         ),
@@ -139,7 +139,7 @@ fn ensure_synth(e: &mut Engine, id: &str, t: TrackId) -> Result<()> {
     let info = soundcraft_dsp::plugin_info(SYNTH).ok_or_else(|| bad(id, "the wavetable synth is not available"))?;
     let tr = e.session_mut().track_mut(t).ok_or_else(|| bad(id, "no track"))?;
     if tr.kind != TrackKind::Instrument {
-        return Err(bad(id, "only instrument tracks have an instrument"));
+        return Err(bad(id, super::not_instrument_track(t, &tr.name, tr.kind, SYNTH)));
     }
     if tr.instrument.as_ref().is_some_and(|i| i.plugin == SYNTH) {
         return Ok(());

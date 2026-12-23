@@ -274,12 +274,37 @@ pub fn track_param(e: &Engine, cmd: &str, p: &Value, key: &str) -> Result<Option
     let Some(v) = p.get(key) else { return Ok(None) };
     let s = e.session();
     if let Some(n) = v.as_u64() {
-        return s.track(TrackId(n)).map(|t| Some(t.id)).ok_or_else(|| bad(cmd, format!("no track with id {n}")));
+        return s.track(TrackId(n)).map(|t| Some(t.id)).ok_or_else(|| bad(cmd, unknown_track(s, &format!("no track with id {n}"))));
     }
     if let Some(name) = v.as_str() {
-        return s.track_by_name(name).map(|t| Some(t.id)).ok_or_else(|| bad(cmd, format!("no track named `{name}`")));
+        return s.track_by_name(name).map(|t| Some(t.id)).ok_or_else(|| bad(cmd, unknown_track(s, &format!("no track named `{name}`"))));
     }
     Err(bad(cmd, format!("`{key}` must be a track id or name")))
+}
+
+/// Refusal for a track of the wrong kind where an instrument track is needed: names the track and
+/// its kind, and how to get an instrument track playing `instrument`.
+pub(crate) fn not_instrument_track(id: TrackId, name: &str, kind: soundcraft_model::TrackKind, instrument: &str) -> String {
+    format!(
+        "track {} ({name}) is a {} track, and only instrument tracks have an instrument. Pass an instrument track as `track` (session.inspect lists each track's kind), or make one with track.new {{kind: \"instrument\", instrument: \"{instrument}\"}} and pass the id it returns.",
+        id.0,
+        kind.id()
+    )
+}
+
+/// How many tracks a refusal for an unknown track lists.
+const KNOWN_TRACKS_SHOWN: usize = 6;
+
+/// `what` (the track that wasn't found) followed by the tracks that exist, so an agent can retry
+/// with a real id instead of guessing.
+pub(crate) fn unknown_track(s: &soundcraft_model::Session, what: &str) -> String {
+    if s.tracks.is_empty() {
+        return format!("{what}. The session has no tracks: make one with track.new.");
+    }
+    let shown: Vec<String> = s.tracks.iter().take(KNOWN_TRACKS_SHOWN).map(|t| format!("{} ({})", t.id.0, t.name)).collect();
+    let more = s.tracks.len().saturating_sub(KNOWN_TRACKS_SHOWN);
+    let more = if more > 0 { format!(" and {more} more") } else { String::new() };
+    format!("{what}. Current tracks: {}{more}. session.inspect lists every track with its id, name and kind.", shown.join(", "))
 }
 
 /// Tracks to act on: `tracks` (array of ids/names) or `track`, else the selected tracks.
@@ -294,7 +319,7 @@ pub fn tracks_param(e: &Engine, cmd: &str, p: &Value) -> Result<Vec<TrackId>> {
                 (_, Some(name)) => s.track_by_name(name).map(|t| t.id),
                 _ => None,
             };
-            let id = id.ok_or_else(|| bad(cmd, format!("unknown track {v}")))?;
+            let id = id.ok_or_else(|| bad(cmd, unknown_track(s, &format!("unknown track {v} in `tracks`"))))?;
             // Duplicates multiply the work (each entry renders and keeps its own result), so drop
             // repeated ids instead of letting them blow the budget.
             if seen.insert(id) {

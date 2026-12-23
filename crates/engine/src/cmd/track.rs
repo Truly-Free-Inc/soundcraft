@@ -15,7 +15,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "New...",
             ["Track"],
             Some("Cmd+Shift+N"),
-            "{count?: 1, format?: mono|stereo|5.1…, kind?: audio|aux|master|midi|instrument|vca|folder, name?, timebase?: samples|ticks, instrument?: plugin id, rows?: [objects with the same fields] (1–128 tracks total)}",
+            "{count?: 1, format?: mono|stereo|5.1…, kind?: audio|aux|master|midi|instrument|vca|folder, name?, timebase?: samples|ticks, instrument?: plugin id, rows?: [objects with the same fields] (1–128 tracks total)} → {tracks: [id, ...]} (the new track ids in order; the new tracks become the selection). In a batch, a later step names the first new track $N.tracks.0, N being this step's index ($0.tracks.0 when track.new is the first step). An instrument track plays MIDI through a built-in instrument (subtractive_synth when instrument is left out), e.g. {kind: \"instrument\", instrument: \"wavetable_synth\", name: \"Lead\"}; a midi track has no sound of its own",
             always,
             new_track
         ),
@@ -1280,5 +1280,17 @@ mod tests {
         assert_eq!(vca(&e), None);
         assert!(e.undo());
         assert_eq!(vca(&e), Some(master.0));
+    }
+
+    #[test]
+    fn track_new_hint_shows_its_result_and_the_example_works() {
+        let hint = crate::cmd::command_specs().iter().find(|c| c.id == "track.new").unwrap().params;
+        assert!(hint.contains("→ {tracks: [id, ...]}") && hint.contains("$0.tracks.0"), "{hint}");
+        assert!(hint.contains(r#"{kind: "instrument", instrument: "wavetable_synth", name: "Lead"}"#), "{hint}");
+        let mut e = Engine::default();
+        let r = e.execute("track.new", &json!({"kind": "instrument", "instrument": "wavetable_synth", "name": "Lead"})).unwrap();
+        let id = r["tracks"][0].as_u64().unwrap();
+        let t = e.session().track(TrackId(id)).unwrap();
+        assert_eq!((t.name.as_str(), t.instrument.as_ref().map(|i| i.plugin.as_str())), ("Lead", Some("wavetable_synth")));
     }
 }

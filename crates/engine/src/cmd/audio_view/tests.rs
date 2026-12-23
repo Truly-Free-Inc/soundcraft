@@ -126,3 +126,63 @@ fn rejects_bad_requests() {
     }
     assert!(e.execute("audio.table", &json!({"asset": a, "startSec": 0.0, "endSec": 2.0, "resolution": "bar"})).is_err());
 }
+
+fn refusal(e: &mut Engine, cmd: &str, p: &Value) -> String {
+    let msg = e.execute(cmd, p).unwrap_err().to_string();
+    assert!(msg.ends_with('.'), "a refusal ends with a full stop: {msg}");
+    msg
+}
+
+#[test]
+fn render_refusals_quote_a_valid_call() {
+    use crate::cmd::perception::{RENDER_BARS_EXAMPLE, RENDER_MASTER, RENDER_SECS_EXAMPLE, RENDER_TRACKS};
+    let mut e = crate::demo::demo_engine();
+    let t = e.session().tracks[0].id.0;
+    let both = refusal(&mut e, "audio.view", &json!({"render": {"source": "master", "tracks": [t]}, "startBar": 1, "bars": 1, "kind": "pianoroll"}));
+    assert!(both.contains("goes with source: tracks") && both.contains(RENDER_TRACKS) && both.contains(RENDER_MASTER), "{both}");
+    let none = refusal(&mut e, "audio.view", &json!({"render": {"source": "tracks"}, "startBar": 1, "bars": 1, "kind": "pianoroll"}));
+    assert!(none.contains(RENDER_TRACKS), "{none}");
+    let other = refusal(&mut e, "audio.view", &json!({"render": {"source": "drums"}, "startBar": 1, "bars": 1, "kind": "pianoroll"}));
+    assert!(other.contains(RENDER_MASTER) && other.contains(RENDER_TRACKS), "{other}");
+    for p in [
+        json!({"render": {"source": "master"}, "kind": "pianoroll"}),
+        json!({"render": {"source": "master"}, "startBar": 1, "kind": "pianoroll"}),
+        json!({"render": {"source": "master"}, "startSec": 0.0, "kind": "pianoroll"}),
+    ] {
+        let range = refusal(&mut e, "audio.view", &p);
+        assert!(range.contains(RENDER_BARS_EXAMPLE) && range.contains(RENDER_SECS_EXAMPLE), "{range}");
+    }
+    let table = refusal(&mut e, "audio.table", &json!({"render": {"source": "master"}}));
+    assert!(table.contains(RENDER_BARS_EXAMPLE), "{table}");
+    let long = refusal(&mut e, "audio.view", &json!({"render": {"source": "master"}, "startSec": 0.0, "endSec": 31.0, "kind": "pianoroll"}));
+    assert!(long.contains("at most 30 s"), "{long}");
+
+    // The quoted examples are calls that work once their track id is a real one; tracks alone
+    // means source tracks.
+    let mut bars: Value = serde_json::from_str(RENDER_BARS_EXAMPLE).unwrap();
+    bars["render"]["tracks"] = json!([t]);
+    bars["kind"] = json!("pianoroll");
+    assert_eq!(e.execute("audio.view", &bars).unwrap()["source"]["render"], "tracks");
+    let mut secs: Value = serde_json::from_str(RENDER_SECS_EXAMPLE).unwrap();
+    secs["kind"] = json!("spectrogram");
+    assert_eq!(e.execute("audio.view", &secs).unwrap()["source"]["render"], "master");
+    let implied = json!({"render": {"tracks": [t]}, "startBar": 1, "bars": 1, "kind": "chroma"});
+    assert_eq!(e.execute("audio.view", &implied).unwrap()["source"]["render"], "tracks");
+    for kind in ["audio.view", "audio.table"] {
+        let hint = crate::cmd::command_specs().iter().find(|c| c.id == kind).unwrap().params;
+        assert!(hint.contains(r#"{"render":{"source":"tracks","tracks":[21]},"startBar":1,"bars":4"#), "{kind}: {hint}");
+        assert!(hint.contains(r#"{"render":{"source":"master"},"startSec":0,"endSec":4"#), "{kind}: {hint}");
+    }
+}
+
+#[test]
+fn unknown_render_tracks_list_the_real_ones() {
+    let mut e = crate::demo::demo_engine();
+    let msg = refusal(&mut e, "audio.view", &json!({"render": {"tracks": [9999]}, "startBar": 1, "bars": 1, "kind": "pianoroll"}));
+    let first = &e.session().tracks[0];
+    assert!(
+        msg.contains("unknown track 9999") && msg.contains(&format!("{} ({})", first.id.0, first.name)) && msg.contains("session.inspect"),
+        "{msg}"
+    );
+    assert!(msg.contains(&format!(" and {} more.", e.session().tracks.len() - 6)), "the demo has more than 6 tracks: {msg}");
+}

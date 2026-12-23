@@ -83,7 +83,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Select/Split Notes...",
             ["Event", "MIDI Operations"],
             None,
-            "{clips?, pitch_from?: 0, pitch_to?: 127, action?: select|split} — split moves the matching notes to a new MIDI track",
+            "{clips?, pitch_from?: 0, pitch_to?: 127, action?: select|split} → {matched, split, tracks: [new track ids]} — split moves the matching notes to a new MIDI track named \"<source> Split\", one per source track. A MIDI track has no instrument, so the split notes are silent until their clip is on an instrument track: track.inspect {track: new track id} lists its clips, and edit.move_clips {clips: [clip ids], track: instrument track} moves them onto one (make it with track.new {kind: \"instrument\"})",
             has_selection,
             select_split
         ),
@@ -1078,5 +1078,34 @@ mod tests {
         let r = e.execute("event.midi_track_offsets", &json!({"track": t.0, "offset": 480})).unwrap();
         assert_eq!(r["offsets"][0]["offset"], 480.0);
         assert_eq!(e.undo_history().len(), undo, "settings are not undo steps");
+    }
+
+    /// The split track is MIDI only, so its hint says how to hear the notes: find the new clip
+    /// with track.inspect and move it onto an instrument track with edit.move_clips.
+    #[test]
+    fn split_notes_move_onto_an_instrument_track_as_the_hint_says() {
+        let (mut e, t) = midi_engine();
+        let r = e
+            .execute(
+                "event.retrospective_record",
+                &json!({"track": t.0, "notes": [{"pitch": 36, "start_ticks": 0}, {"pitch": 72, "start_ticks": 0}]}),
+            )
+            .unwrap();
+        e.execute("edit.select", &json!({"clips": [r["clip"]]})).unwrap();
+        let split = e.execute("event.select_split_notes", &json!({"pitch_from": 60, "pitch_to": 127, "action": "split"})).unwrap();
+        let nt = split["tracks"][0].as_u64().unwrap();
+        assert_eq!(e.session().track(TrackId(nt)).unwrap().kind, TrackKind::Midi);
+        let clips: Vec<Value> =
+            e.execute("track.inspect", &json!({"track": nt})).unwrap()["clips"].as_array().unwrap().iter().map(|c| c["id"].clone()).collect();
+        assert_eq!(clips.len(), 1);
+        let inst = e.execute("track.new", &json!({"kind": "instrument"})).unwrap()["tracks"][0].as_u64().unwrap();
+        e.execute("edit.move_clips", &json!({"clips": clips, "track": inst})).unwrap();
+        let on = e.session().track(TrackId(inst)).unwrap();
+        match &on.clips()[0].content {
+            ClipContent::Midi { sequence } => assert_eq!(sequence.notes[0].pitch, 72),
+            _ => panic!("the moved clip is MIDI"),
+        }
+        let hint = crate::cmd::command_specs().iter().find(|c| c.id == "event.select_split_notes").unwrap().params;
+        assert!(hint.contains("track.inspect") && hint.contains("edit.move_clips"), "{hint}");
     }
 }

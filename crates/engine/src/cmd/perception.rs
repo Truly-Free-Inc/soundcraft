@@ -57,6 +57,19 @@ pub(crate) fn bar_sample(e: &Engine, bar: i64) -> i64 {
     s.tempo.tick_to_samples(s.tempo.bar_start_tick(bar), s.sample_rate)
 }
 
+/// The two `render` objects, quoted in refusals so an agent's next call is a valid one.
+pub(crate) const RENDER_TRACKS: &str = r#""render":{"source":"tracks","tracks":[21]}"#;
+pub(crate) const RENDER_MASTER: &str = r#""render":{"source":"master"}"#;
+/// Whole requests with a render source, one per range form (bars or seconds).
+pub(crate) const RENDER_BARS_EXAMPLE: &str = r#"{"render":{"source":"tracks","tracks":[21]},"startBar":1,"bars":4}"#;
+pub(crate) const RENDER_SECS_EXAMPLE: &str = r#"{"render":{"source":"master"},"startSec":0,"endSec":4}"#;
+
+pub(crate) fn render_range_refusal() -> String {
+    format!(
+        "a render needs a timeline range next to `render`: startBar (1 or more) with bars (1..512), or startSec with endSec (timeline seconds, endSec after startSec). For example {RENDER_BARS_EXAMPLE} or {RENDER_SECS_EXAMPLE}."
+    )
+}
+
 /// Renders `start..end` (timeline samples) of the mix offline on a copy of the session: `r` is
 /// `{source?: master|tracks, tracks?}`.
 pub(crate) fn render(e: &Engine, id: &str, r: &Value, start: i64, end: i64) -> Result<(Vec<f32>, Value)> {
@@ -66,13 +79,27 @@ pub(crate) fn render(e: &Engine, id: &str, r: &Value, start: i64, end: i64) -> R
         (None | Some("tracks"), true) => {
             let t = tracks_param(e, id, r)?;
             if t.is_empty() {
-                return Err(bad(id, "`render.tracks` names no track"));
+                return Err(bad(id, format!("`render.tracks` names no track: list track ids or names, as in {RENDER_TRACKS}.")));
             }
             ("tracks", Some(t))
         }
-        (Some("master"), true) => return Err(bad(id, "`render.tracks` goes with source: tracks")),
-        (Some("tracks"), false) => return Err(bad(id, "render source: tracks needs `render.tracks`")),
-        (Some(other), _) => return Err(bad(id, format!("unknown render source `{other}`: use master or tracks"))),
+        (Some("master"), true) => {
+            return Err(bad(
+                id,
+                format!(
+                    "`render.tracks` plays only those tracks, so it goes with source: tracks (or leave out source). Use {RENDER_TRACKS} for those tracks, or {RENDER_MASTER} for the whole mix."
+                ),
+            ));
+        }
+        (Some("tracks"), false) => {
+            return Err(bad(
+                id,
+                format!(
+                    "render source: tracks needs `render.tracks`, the track ids or names to play, as in {RENDER_TRACKS}. For the whole mix use {RENDER_MASTER}."
+                ),
+            ));
+        }
+        (Some(other), _) => return Err(bad(id, format!("unknown render source `{other}`: use {RENDER_MASTER} or {RENDER_TRACKS}."))),
     };
     let mut doc = (*e.session_arc()).clone();
     if let Some(keep) = &solo {
@@ -96,10 +123,10 @@ pub(crate) fn signal(e: &Engine, id: &str, p: &Value, max_secs: f64) -> Result<S
         return Ok(Signal { mono: mono(&reg.channels()), sr: reg.sr, start_sec: reg.start_sec, timeline: reg.clip.map(|_| reg.at), source });
     };
     if !r.is_object() {
-        return Err(bad(id, "`render` is {source?: master|tracks, tracks?}"));
+        return Err(bad(id, format!("`render` is an object: {RENDER_MASTER} or {RENDER_TRACKS}.")));
     }
     if p.get("clip").is_some() || p.get("asset").is_some() {
-        return Err(bad(id, "give one of `clip`, `asset` or `render`"));
+        return Err(bad(id, "give one of `clip`, `asset` or `render`, not more than one."));
     }
     let s = e.session();
     let sr = s.sample_rate;
@@ -107,11 +134,14 @@ pub(crate) fn signal(e: &Engine, id: &str, p: &Value, max_secs: f64) -> Result<S
     let (start, end) = match (start_bar, int(id, p, "bars")?, num(id, p, "startSec")?, num(id, p, "endSec")?) {
         (Some(b), Some(n), None, None) if b >= 1 && (1..=512).contains(&n) => (bar_sample(e, b), bar_sample(e, b + n)),
         (None, None, Some(a), Some(z)) if a >= 0.0 && z > a => (sr.samples(a), sr.samples(z)),
-        _ => return Err(bad(id, "a render needs startSec and endSec (timeline seconds), or startBar (1 or more) and bars")),
+        _ => return Err(bad(id, render_range_refusal())),
     };
     let secs = (end - start) as f64 / sr.as_f64();
     if secs <= 0.0 || secs > max_secs {
-        return Err(bad(id, format!("{secs:.1} s to render: this command reads at most {max_secs} s per call")));
+        return Err(bad(
+            id,
+            format!("{secs:.1} s to render: this command reads at most {max_secs} s per call, so ask for fewer bars or a shorter startSec..endSec."),
+        ));
     }
     let (mono, mut source) = render(e, id, r, start, end)?;
     source["startSec"] = json!(start as f64 / sr.as_f64());

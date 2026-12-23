@@ -54,7 +54,7 @@ fn built_in(e: &Engine, cmd: &str, p: &Value) -> Result<(TrackId, &'static Plugi
     let t = tracks_required(e, cmd, p)?.first().copied().ok_or_else(|| bad(cmd, "no track"))?;
     let tr = e.session().track(t).ok_or_else(|| bad(cmd, "no track"))?;
     if tr.kind != TrackKind::Instrument {
-        return Err(bad(cmd, "only instrument tracks have an instrument"));
+        return Err(bad(cmd, super::not_instrument_track(t, &tr.name, tr.kind, "subtractive_synth")));
     }
     let plugin =
         tr.instrument.as_ref().map(|i| i.plugin.as_str()).ok_or_else(|| bad(cmd, "the track has no instrument: set one with mix.instrument"))?;
@@ -88,6 +88,10 @@ fn presets(e: &mut Engine, p: &Value) -> Result<Value> {
     let chosen: Vec<&PluginInfo> = match p.get("instrument") {
         None | Some(Value::Null) => instruments,
         Some(Value::String(id)) if soundcraft_dsp::plugin_info(id).is_some() => instruments.into_iter().filter(|i| i.id == id.as_str()).collect(),
+        Some(Value::String(name)) if e.session().track_by_name(name).is_none() => {
+            let ids: Vec<&str> = instruments.iter().map(|i| i.id).collect();
+            return Err(bad(cmd, format!("`{name}` is neither a built-in instrument ({}) nor a track name.", ids.join(", "))));
+        }
         Some(_) => {
             let t = track_param(e, cmd, p, "instrument")?.ok_or_else(|| bad(cmd, "no such instrument or track"))?;
             let plugin = e
@@ -102,19 +106,43 @@ fn presets(e: &mut Engine, p: &Value) -> Result<Value> {
         }
     };
     if chosen.is_empty() {
-        return Err(bad(cmd, "not a built-in instrument"));
+        return Err(bad(cmd, "not a built-in instrument: instrument.presets with no params lists every built-in instrument."));
     }
     Ok(json!(chosen.iter().map(|i| json!({"instrument": i.id, "name": i.name, "presets": preset_list(i)})).collect::<Vec<_>>()))
+}
+
+/// How many preset ids a refusal for an unknown preset lists.
+const PRESETS_SHOWN: usize = 12;
+
+/// Refusal for a preset `plugin` doesn't have: its real preset ids (the first few), which other
+/// built-in instrument has `wanted`, and the command that lists them all.
+pub(crate) fn no_preset(plugin: &str, wanted: &str) -> String {
+    let all = factory_presets(plugin);
+    let mut msg = if all.is_empty() {
+        format!("`{plugin}` has no preset `{wanted}`: it has no factory presets.")
+    } else {
+        let ids: Vec<&str> = all.iter().take(PRESETS_SHOWN).map(|x| x.id).collect();
+        let more = all.len().saturating_sub(PRESETS_SHOWN);
+        let more = if more > 0 { format!(" and {more} more") } else { String::new() };
+        format!("`{plugin}` has no preset `{wanted}`. Its presets: {}{more}.", ids.join(", "))
+    };
+    let elsewhere: Vec<&str> = soundcraft_dsp::plugins()
+        .iter()
+        .filter(|i| i.is_instrument && i.id != plugin && factory_presets(i.id).iter().any(|x| x.id == wanted))
+        .map(|i| i.id)
+        .collect();
+    if !elsewhere.is_empty() {
+        msg.push_str(&format!(" `{wanted}` is a {} preset.", elsewhere.join(" and ")));
+    }
+    msg.push_str(&format!(" instrument.presets {{instrument: \"{plugin}\"}} lists them all."));
+    msg
 }
 
 fn load_preset(e: &mut Engine, p: &Value) -> Result<Value> {
     let cmd = "instrument.load_preset";
     let wanted = str_param(p, "preset").ok_or_else(|| bad(cmd, "`preset` required: an id from instrument.presets"))?;
     let (t, info) = built_in(e, cmd, p)?;
-    let preset = factory_presets(info.id).iter().find(|x| x.id == wanted).ok_or_else(|| {
-        let ids: Vec<&str> = factory_presets(info.id).iter().map(|x| x.id).collect();
-        bad(cmd, format!("`{}` has no preset `{wanted}` (presets: {})", info.id, ids.join(", ")))
-    })?;
+    let preset = factory_presets(info.id).iter().find(|x| x.id == wanted).ok_or_else(|| bad(cmd, no_preset(info.id, wanted)))?;
     let ins = e.session_mut().track_mut(t).and_then(|tr| tr.instrument.as_mut()).ok_or_else(|| bad(cmd, "the track has no instrument"))?;
     for pi in info.params.iter().filter(|pi| !kept_by_presets(info.id).contains(&pi.id)) {
         let v = preset.params.iter().find(|(k, _)| *k == pi.id).map_or(pi.default, |(_, v)| *v);
@@ -128,7 +156,10 @@ fn info(e: &mut Engine, p: &Value) -> Result<Value> {
     let cmd = "instrument.info";
     let t = tracks_required(e, cmd, p)?.first().copied().ok_or_else(|| bad(cmd, "no track"))?;
     let tr = e.session().track(t).ok_or_else(|| bad(cmd, "no track"))?;
-    let ins = tr.instrument.as_ref().ok_or_else(|| bad(cmd, "the track has no instrument"))?;
+    if tr.kind != TrackKind::Instrument {
+        return Err(bad(cmd, super::not_instrument_track(t, &tr.name, tr.kind, "subtractive_synth")));
+    }
+    let ins = tr.instrument.as_ref().ok_or_else(|| bad(cmd, "the track has no instrument: set one with mix.instrument."))?;
     let built = soundcraft_dsp::plugin_info(&ins.plugin);
     let note_map = (ins.plugin == "drum_synth")
         .then(|| soundcraft_dsp::plugins::drums::DRUM_NOTE_MAP.iter().map(|(n, d)| json!({"note": n, "drum": d})).collect::<Vec<_>>());
@@ -221,5 +252,64 @@ mod tests {
                 assert!(peak > 1e-3 && peak < 1.0, "{plugin}/{}: peak {peak}", preset.id);
             }
         }
+    }
+
+    fn refusal(e: &mut Engine, cmd: &str, p: serde_json::Value) -> String {
+        let msg = e.execute(cmd, &p).unwrap_err().to_string();
+        assert!(msg.ends_with('.'), "a refusal ends with a full stop: {msg}");
+        msg
+    }
+
+    #[test]
+    fn unknown_presets_list_the_real_ones() {
+        let mut e = Engine::default();
+        let t = instrument_track(&mut e, "wavetable_synth");
+        let msg = refusal(&mut e, "instrument.load_preset", json!({"track": t, "preset": "big_room_lead"}));
+        let first = soundcraft_dsp::presets::factory_presets("wavetable_synth")[0].id;
+        assert!(msg.contains("`wavetable_synth` has no preset `big_room_lead`. Its presets: ") && msg.contains(first), "{msg}");
+        assert!(msg.contains("`big_room_lead` is a subtractive_synth preset."), "{msg}");
+        assert!(msg.contains(r#"instrument.presets {instrument: "wavetable_synth"} lists them all."#), "{msg}");
+
+        let synth = instrument_track(&mut e, "subtractive_synth");
+        let all = soundcraft_dsp::presets::factory_presets("subtractive_synth");
+        let msg = refusal(&mut e, "instrument.load_preset", json!({"track": synth, "preset": "no_such"}));
+        assert!(msg.contains(all[11].id) && !msg.contains(&format!(", {},", all[12].id)), "the first 12 are listed: {msg}");
+        assert!(msg.contains(&format!(" and {} more.", all.len() - 12)), "{msg}");
+
+        let msg = refusal(&mut e, "instrument.presets", json!({"instrument": "wavetable"}));
+        assert!(msg.contains("`wavetable` is neither a built-in instrument (") && msg.contains("wavetable_synth"), "{msg}");
+    }
+
+    #[test]
+    fn unknown_tracks_list_the_real_ones() {
+        let mut e = Engine::default();
+        let msg = refusal(&mut e, "instrument.info", json!({"track": 9999}));
+        assert!(msg.contains("no track with id 9999. The session has no tracks: make one with track.new."), "{msg}");
+        e.execute("track.new", &json!({"kind": "midi", "name": "Bass"})).unwrap();
+        let lead = instrument_track(&mut e, "wavetable_synth");
+        let bass = e.session().tracks[0].id.0;
+        let msg = refusal(&mut e, "instrument.info", json!({"track": 9999}));
+        let lead_name = e.session().tracks[1].name.clone();
+        assert!(msg.contains(&format!("no track with id 9999. Current tracks: {bass} (Bass), {lead} ({lead_name}). session.inspect")), "{msg}");
+        let msg = refusal(&mut e, "instrument.info", json!({"track": "Lead"}));
+        assert!(msg.contains("no track named `Lead`. Current tracks: "), "{msg}");
+    }
+
+    #[test]
+    fn non_instrument_tracks_say_their_kind_and_how_to_make_one() {
+        let mut e = Engine::default();
+        e.execute("track.new", &json!({"kind": "midi", "name": "Notes"})).unwrap();
+        let t = e.session().tracks[0].id.0;
+        let want = format!("track {t} (Notes) is a midi track, and only instrument tracks have an instrument.");
+        for (cmd, p) in [
+            ("instrument.info", json!({"track": t})),
+            ("instrument.load_preset", json!({"track": t, "preset": "init"})),
+            ("wavetable.set", json!({"track": t, "table": "formant"})),
+        ] {
+            let msg = refusal(&mut e, cmd, p);
+            assert!(msg.contains(&want) && msg.contains(r#"track.new {kind: "instrument", instrument: ""#), "{cmd}: {msg}");
+        }
+        let msg = refusal(&mut e, "wavetable.set", json!({"track": t, "table": "formant"}));
+        assert!(msg.contains(r#"instrument: "wavetable_synth"}"#), "{msg}");
     }
 }
