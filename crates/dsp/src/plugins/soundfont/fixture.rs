@@ -28,11 +28,11 @@ pub fn sized(bytes: usize) -> Vec<u8> {
     build("Large Test Font", &[("Sine", &sine, CYCLE * 3, 69)], &[("Large Sine", 0, 0, 0)])
 }
 
-/// A font whose one sample loops over its last two frames with key 0 as its root: low keys play,
-/// but a high key would step past the loop in one output sample.
+/// A font whose one sample loops over its last eight frames (one sine cycle) with key 0 as its
+/// root: low keys play, but a high key would step past the loop in one output sample.
 pub fn short_loop() -> Vec<u8> {
-    let data: Vec<i16> = (0..400).map(|i| if i % 2 == 0 { 6_000 } else { -6_000 }).collect();
-    build("Short Loop Font", &[("Buzz", &data, 398, 0)], &[("Short Loop", 0, 0, 0)])
+    let data: Vec<i16> = (0..400).map(|i| (12_000.0 * (std::f32::consts::TAU * (i % 8) as f32 / 8.0).sin()) as i16).collect();
+    build("Short Loop Font", &[("Tone", &data, 392, 0)], &[("Short Loop", 0, 0, 0)])
 }
 
 fn name20(out: &mut Vec<u8>, name: &str) {
