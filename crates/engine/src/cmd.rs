@@ -28,6 +28,7 @@ mod file;
 mod health;
 mod instrument;
 mod instrument_info;
+mod library;
 mod midi;
 mod mix;
 mod more_util;
@@ -174,6 +175,7 @@ pub fn command_specs() -> &'static [CommandSpec] {
         v.extend(sampler::specs());
         v.extend(instrument_info::specs());
         v.extend(preview::specs());
+        v.extend(library::specs());
         v.extend(audio_analysis::specs());
         v.extend(audio_transcribe::specs());
         v.extend(audio_separate::specs());

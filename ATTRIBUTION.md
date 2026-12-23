@@ -16,8 +16,12 @@ the SoundCraft contributors) is listed under Files below.
 ## Audio
 
 The demo session's audio (drums, bass, pad) and its MIDI parts are synthesised in code in
-`crates/engine/src/demo.rs` by the SoundCraft contributors (MIT OR Apache-2.0). No sample files
-are bundled.
+`crates/engine/src/demo.rs` by the SoundCraft contributors (MIT OR Apache-2.0).
+
+The sample library in `samples/` (drum one-shots, FX and 130 BPM loops, as FLAC) is synthesised by
+`tools/samples/gen.py` from fixed per-sample seeds; no recording or third-party sound is used. The
+SoundCraft contributors dedicate those sounds to the public domain (CC0 1.0). `samples/LICENSES.md`
+and `samples/index.json` list every file with its author, source and licence.
 
 ## Fonts
 
@@ -69,4 +73,5 @@ here. The subset uses default_fonts; the parent face uses monochrome_emoji_fonts
 | `assets/app-icon/soundcraft-nightly-macos-512.png` | SoundCraft contributors | original, rendered from `icon.svg` with the Nightly badge | MIT OR Apache-2.0 |
 | `assets/app-icon/soundcraft-nightly.icns` | SoundCraft contributors | original, rendered from `icon.svg` with the Nightly badge | MIT OR Apache-2.0 |
 | `assets/app-icon/soundcraft-nightly.ico` | SoundCraft contributors | original, rendered from `icon.svg` with the Nightly badge | MIT OR Apache-2.0 |
+| `samples/` | SoundCraft contributors | original, synthesised by `tools/samples/gen.py` (per-file rows in `samples/LICENSES.md`) | CC0-1.0 |
 | `docs/images/` | SoundCraft contributors | screenshots of SoundCraft rendered from the synthesised demo session | MIT OR Apache-2.0 |

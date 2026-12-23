@@ -19,6 +19,7 @@ pub mod file_access;
 pub mod inspect;
 pub mod io;
 pub mod jobs;
+pub mod library;
 pub mod no_input;
 pub mod score;
 
