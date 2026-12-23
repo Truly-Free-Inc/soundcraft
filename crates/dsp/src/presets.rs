@@ -201,6 +201,7 @@ pub fn factory_presets(plugin: &str) -> &'static [Preset] {
         "subtractive_synth" => &SYNTH,
         "drum_synth" => &DRUMS,
         "sampler" => &SAMPLER,
+        "fm_synth" => &crate::plugins::fm::PRESETS,
         _ => &[],
     }
 }

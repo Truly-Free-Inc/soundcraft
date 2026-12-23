@@ -14,7 +14,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "List Instrument Presets",
             [],
             None,
-            "{instrument?: built-in instrument id (drum_synth, subtractive_synth, sampler) | track id or name} → [{instrument, name, presets: [{id, name}]}] — factory presets of every built-in instrument, or of one; load one with instrument.load_preset",
+            "{instrument?: built-in instrument id (drum_synth, subtractive_synth, sampler, fm_synth) | track id or name} → [{instrument, name, presets: [{id, name}]}] — factory presets of every built-in instrument, or of one; load one with instrument.load_preset",
             always,
             presets
         ),
@@ -32,7 +32,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Instrument Info",
             [],
             None,
-            "{track?} → {track, instrument, name, built_in, presets, note_map, sample} — note_map lists which MIDI note plays which drum (drum_synth: 36 kick (also 35), 38 snare (40), 37 clap (39), 42 closed hat (44), 46 open hat, 41/43 floor tom, 45 low tom, 47/48 mid tom, 50 high tom, 49/57 crash, 51/59 ride); null for other instruments. sample: the sampler's source id",
+            "{track?} → {track, instrument, name, built_in, presets, note_map, sample, algorithms} — algorithms (fm_synth only, else null): its 32 operator routings [{value, number, diagram}]; the algorithm parameter takes `value` (number - 1). A diagram such as `out 1+3; 2>1; 4+5>3; 6>5; fb 6` reads: operators 1 and 3 are heard, 2 modulates 1, 4 and 5 modulate 3, 6 modulates 5, 6 feeds back into itself. A modulator's opN_level sets its modulation index (100 = 4π radians, -0.75 dB per step); a carrier's sets its loudness. note_map lists which MIDI note plays which drum (drum_synth: 36 kick (also 35), 38 snare (40), 37 clap (39), 42 closed hat (44), 46 open hat, 41/43 floor tom, 45 low tom, 47/48 mid tom, 50 high tom, 49/57 crash, 51/59 ride); null for other instruments. sample: the sampler's source id",
             has_selection,
             info
         ),
@@ -139,7 +139,13 @@ fn info(e: &mut Engine, p: &Value) -> Result<Value> {
         "presets": built.map(preset_list).unwrap_or_default(),
         "note_map": note_map,
         "sample": ins.sample,
+        "algorithms": (ins.plugin == "fm_synth").then(fm_algorithms),
     }))
+}
+
+fn fm_algorithms() -> Vec<Value> {
+    use soundcraft_dsp::plugins::fm;
+    (1..=fm::ALGORITHM_COUNT).map(|n| json!({"value": n - 1, "number": n, "diagram": fm::algorithm_diagram(n)})).collect()
 }
 
 fn params(e: &mut Engine, p: &Value) -> Result<Value> {
@@ -192,11 +198,15 @@ mod tests {
         assert!(e.execute("instrument.info", &json!({"track": synth})).unwrap()["note_map"].is_null());
         let all = e.execute("instrument.presets", &json!({})).unwrap();
         assert!(all.as_array().unwrap().len() >= 3, "every built-in instrument");
+        let fm = instrument_track(&mut e, "fm_synth");
+        let i = e.execute("instrument.info", &json!({"track": fm})).unwrap();
+        assert_eq!(i["algorithms"].as_array().unwrap().len(), 32);
+        assert!(i["algorithms"][0]["diagram"].as_str().unwrap().starts_with("out "));
     }
 
     #[test]
     fn every_synth_and_drum_preset_sounds_without_clipping() {
-        for (plugin, pitches) in [("subtractive_synth", vec![48, 60, 64]), ("drum_synth", vec![36, 38, 42])] {
+        for (plugin, pitches) in [("subtractive_synth", vec![48, 60, 64]), ("drum_synth", vec![36, 38, 42]), ("fm_synth", vec![48, 60, 64])] {
             for preset in soundcraft_dsp::presets::factory_presets(plugin) {
                 let mut e = Engine::default();
                 let t = instrument_track(&mut e, plugin);
