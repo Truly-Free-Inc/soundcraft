@@ -1,6 +1,11 @@
 //! Factory presets for the built-in instruments: named parameter settings. A preset lists only
 //! the parameters it changes; loading one sets every other parameter to its default.
 
+mod chains;
+mod edm;
+
+pub use chains::{Chain, ChainLink, insert_chains};
+
 /// One factory preset of a built-in plugin.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize)]
 pub struct Preset {
@@ -12,10 +17,9 @@ pub struct Preset {
 // Waveform indices of `subtractive_synth`'s oscillators.
 const SAW: f32 = 0.0;
 const SQUARE: f32 = 1.0;
-const SINE: f32 = 2.0;
 const TRIANGLE: f32 = 3.0;
 
-static SYNTH: [Preset; 8] = [
+static SYNTH: [Preset; 13] = [
     Preset { id: "init", name: "Init", params: &[] },
     Preset {
         id: "detuned_saw_lead",
@@ -52,24 +56,6 @@ static SYNTH: [Preset; 8] = [
             ("amp_sustain", 0.0),
             ("amp_release", 120.0),
             ("level", -10.0),
-        ],
-    },
-    Preset {
-        id: "sub_bass",
-        name: "Sub Bass",
-        params: &[
-            ("osc1_wave", SINE),
-            ("osc2_wave", SINE),
-            ("osc2_semitones", -12.0),
-            ("osc2_detune", 0.0),
-            ("osc_mix", 30.0),
-            ("cutoff", 400.0),
-            ("resonance", 0.0),
-            ("filter_env_amount", 0.0),
-            ("amp_attack", 2.0),
-            ("amp_sustain", 100.0),
-            ("amp_release", 80.0),
-            ("level", -8.0),
         ],
     },
     Preset {
@@ -124,27 +110,16 @@ static SYNTH: [Preset; 8] = [
             ("level", -8.0),
         ],
     },
-    Preset {
-        id: "warm_pad",
-        name: "Warm Pad",
-        params: &[
-            ("osc1_wave", SAW),
-            ("osc2_wave", SAW),
-            ("osc2_detune", 10.0),
-            ("cutoff", 1500.0),
-            ("resonance", 10.0),
-            ("filter_env_amount", 15.0),
-            ("filter_attack", 800.0),
-            ("amp_attack", 600.0),
-            ("amp_decay", 1000.0),
-            ("amp_sustain", 85.0),
-            ("amp_release", 1500.0),
-            ("level", -12.0),
-        ],
-    },
+    edm::SUB_BASS,
+    edm::WARM_PAD,
+    edm::BIG_ROOM_LEAD,
+    edm::MELODIC_PLUCK,
+    edm::WIDE_SAW_STAB,
+    edm::REESE_BASS,
+    edm::NOISE_RISER,
 ];
 
-static DRUMS: [Preset; 5] = [
+static DRUMS: [Preset; 8] = [
     Preset { id: "init", name: "Default Kit", params: &[] },
     Preset {
         id: "deep_kit",
@@ -181,6 +156,9 @@ static DRUMS: [Preset; 5] = [
         name: "Soft Lo-Fi Kit",
         params: &[("kick_decay", 350.0), ("snare_snappy", 30.0), ("snare_decay", 180.0), ("hat_decay", 60.0), ("level", -9.0)],
     },
+    edm::BIG_ROOM_KICK,
+    edm::EDM_CLAP,
+    edm::EDM_HATS,
 ];
 
 static SAMPLER: [Preset; 4] = [

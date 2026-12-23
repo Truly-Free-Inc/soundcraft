@@ -2,11 +2,13 @@
 
 pub mod auto_pan;
 pub mod drums;
+pub mod ducker;
 pub mod dynamics;
 pub mod eq;
 pub mod freq_shifter;
 pub mod harmonic;
 pub mod modulation;
+pub mod multiband;
 pub mod pitch;
 pub mod reverb;
 pub mod sampler;
@@ -24,6 +26,8 @@ pub(crate) static REGISTRY: &[&PluginInfo] = &[
     &dynamics::GATE_INFO,
     &dynamics::DEESS_INFO,
     &dynamics::MAX_INFO,
+    &multiband::MB_INFO,
+    &ducker::DUCKER_INFO,
     &strip::STRIP_INFO,
     &reverb::ROOM_INFO,
     &reverb::PLATE_INFO,
@@ -60,6 +64,8 @@ pub(crate) fn instantiate(id: &str) -> Option<Box<dyn Plugin>> {
         "expander_gate" => Box::new(dynamics::ExpanderGate::new()),
         "de_esser" => Box::new(dynamics::DeEsser::new()),
         "maximizer" => Box::new(dynamics::Maximizer::new()),
+        "multiband_dynamics" => Box::new(multiband::MultibandDynamics::new()),
+        "ducker" => Box::new(ducker::Ducker::new()),
         "channel_strip" => Box::new(strip::ChannelStrip::new()),
         "room_reverb" => Box::new(reverb::Reverb::room()),
         "plate_reverb" => Box::new(reverb::Reverb::plate()),

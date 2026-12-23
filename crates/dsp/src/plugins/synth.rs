@@ -1,10 +1,14 @@
-//! Subtractive Synth: 16-voice polyphonic, two PolyBLEP oscillators, resonant state-variable
-//! low-pass (TPT form) with its own ADSR, amp ADSR, optional glide.
+//! Subtractive Synth: 16-voice polyphonic, two PolyBLEP oscillators (or noise) with up to 16
+//! detuned unison copies spread in stereo, resonant state-variable low-pass (TPT form) with its
+//! own ADSR, amp ADSR, optional glide.
+
+mod unison;
 
 use crate::osc::{Osc, Waveform};
-use crate::params::{Params, choice, lin, log, param_plumbing};
-use crate::util::{Smoother, frames_in, ms_to_samples, note_hz, sane_channels, sane_sr, sort_events};
+use crate::params::{Params, choice, lin, log, param_plumbing, toggle};
+use crate::util::{Rng, Smoother, frames_in, ms_to_samples, note_hz, sane_channels, sane_sr, sort_events};
 use crate::{Category, ParamInfo, Plugin, PluginInfo, Unit, db_to_gain};
+use unison::{Shape, Stack};
 
 pub(crate) const MAX_EVENTS: usize = 512;
 
@@ -74,18 +78,19 @@ impl EventQueue {
     }
 }
 
-const WAVES: &[&str] = &["Saw", "Square", "Sine", "Triangle"];
+const WAVES: &[&str] = &["Saw", "Square", "Sine", "Triangle", "Noise"];
 
 fn wave(i: usize) -> Waveform {
     match i {
         1 => Waveform::Square,
         2 => Waveform::Sine,
         3 => Waveform::Triangle,
+        4 => Waveform::WhiteNoise,
         _ => Waveform::Saw,
     }
 }
 
-static SYNTH_PARAMS: [ParamInfo; 19] = [
+static SYNTH_PARAMS: [ParamInfo; 24] = [
     choice("osc1_wave", "Osc 1", WAVES, 0),
     choice("osc2_wave", "Osc 2", WAVES, 0),
     lin("osc2_semitones", "Osc 2 Pitch", -24.0, 24.0, 0.0, Unit::Semitones),
@@ -105,6 +110,11 @@ static SYNTH_PARAMS: [ParamInfo; 19] = [
     lin("glide", "Glide", 0.0, 1000.0, 0.0, Unit::Ms),
     lin("velocity", "Velocity Sens", 0.0, 100.0, 70.0, Unit::Percent),
     lin("level", "Level", -48.0, 6.0, -6.0, Unit::Db),
+    lin("unison_voices", "Unison Voices", 1.0, 16.0, 1.0, Unit::None),
+    lin("unison_detune", "Unison Detune", 0.0, 100.0, 25.0, Unit::Cents),
+    lin("unison_spread", "Unison Spread", 0.0, 1.0, 0.8, Unit::None),
+    lin("unison_blend", "Unison Blend", 0.0, 1.0, 0.5, Unit::None),
+    toggle("unison_random_phase", "Unison Random Phase", true),
 ];
 
 pub static SYNTH_INFO: PluginInfo = PluginInfo {
@@ -234,6 +244,7 @@ struct Voice {
     amp: Adsr,
     filt: Adsr,
     svf: Svf,
+    stack: Stack,
     age: u64,
     held: bool,
     /// Released while the sustain pedal was down.
@@ -252,6 +263,7 @@ impl Voice {
             amp: Adsr::new(),
             filt: Adsr::new(),
             svf: Svf::default(),
+            stack: Stack::new(seed.wrapping_mul(31_337)),
             age: 0,
             held: false,
             sustained: false,
@@ -279,7 +291,12 @@ pub struct SubtractiveSynth {
     cutoff: Smoother,
     sustain: bool,
     bend: f32,
+    unison: Shape,
+    rng: Rng,
 }
+
+/// Seed of the unison phases, so a render repeats exactly.
+const PHASE_SEED: u32 = 0x5EED_0001;
 
 impl Default for SubtractiveSynth {
     fn default() -> Self {
@@ -308,6 +325,8 @@ impl SubtractiveSynth {
             cutoff: Smoother::new(2000.0),
             sustain: false,
             bend: 1.0,
+            unison: Shape::new(1.0, 0.0, 0.0, 0.0),
+            rng: Rng::new(PHASE_SEED),
         };
         s.update();
         s
@@ -322,6 +341,7 @@ impl SubtractiveSynth {
         self.glide_coef = if glide < 0.5 { 0.0 } else { crate::util::time_coef(glide / 3.0, sr) };
         self.level.set(db_to_gain(v(18)));
         self.cutoff.set(v(5));
+        self.unison = Shape::new(v(19), v(20), v(21), v(22));
     }
 
     fn start_note(&mut self, note: u8, vel: u8) {
@@ -353,6 +373,8 @@ impl SubtractiveSynth {
         let glide = self.glide_coef > 0.0;
         let start = if glide { self.last_freq.unwrap_or(freq) } else { freq };
         let counter = self.counter;
+        let unison = self.unison.n > 1;
+        let random_phase = self.p.on(23);
         if let Some(v) = self.voices.get_mut(idx) {
             let was_active = v.active();
             v.note = note;
@@ -363,6 +385,9 @@ impl SubtractiveSynth {
                 v.osc1.reset();
                 v.osc2.phase = 0.37;
                 v.svf = Svf::default();
+                if unison {
+                    v.stack.start(random_phase, &mut self.rng);
+                }
             }
             v.amp.gate_on();
             v.filt.gate_on();
@@ -418,8 +443,9 @@ impl SubtractiveSynth {
         }
     }
 
+    /// One stereo sample of every sounding voice. Without unison both channels are the same.
     #[inline]
-    fn render_sample(&mut self) -> f32 {
+    fn render_sample(&mut self) -> (f32, f32) {
         let sr = self.sr;
         let w1 = wave(self.p.choice(0));
         let w2 = wave(self.p.choice(1));
@@ -430,7 +456,8 @@ impl SubtractiveSynth {
         let cutoff = self.cutoff.next();
         let nyq = sr * 0.45;
         let bend = self.bend;
-        let mut out = 0.0;
+        let shape = self.unison;
+        let (mut left, mut right) = (0.0, 0.0);
         for v in &mut self.voices {
             if !v.active() {
                 continue;
@@ -442,15 +469,26 @@ impl SubtractiveSynth {
             }
             let a = v.amp.next(&self.amp_rates);
             let fe = v.filt.next(&self.filt_rates);
+            if shape.n > 1 {
+                let raw = v.stack.next(&shape, (w1, w2), v.freq * bend / sr, v.freq * bend * ratio2 / sr, mix);
+                let fc = (cutoff * 2f32.powf(env_oct * fe)).clamp(20.0, nyq);
+                let g = (std::f32::consts::PI * fc / sr).tan();
+                let (l, r) = v.stack.filter(&shape, &mut v.svf, raw, g, k);
+                left += l * a * v.vel;
+                right += r * a * v.vel;
+                continue;
+            }
             let s1 = v.osc1.next(w1, v.freq * bend / sr);
             let s2 = v.osc2.next(w2, v.freq * bend * ratio2 / sr);
             let raw = s1 * (1.0 - mix) + s2 * mix;
             let fc = (cutoff * 2f32.powf(env_oct * fe)).clamp(20.0, nyq);
             let g = (std::f32::consts::PI * fc / sr).tan();
             let y = v.svf.lowpass(raw, g, k);
-            out += y * a * v.vel;
+            let out = y * a * v.vel;
+            left += out;
+            right += out;
         }
-        out * 0.3
+        (left * 0.3, right * 0.3)
     }
 }
 
@@ -476,6 +514,7 @@ impl Plugin for SubtractiveSynth {
         self.cutoff.snap();
         self.sustain = false;
         self.bend = 1.0;
+        self.rng = Rng::new(PHASE_SEED);
     }
 
     fn process(&mut self, io: &mut [Vec<f32>], frames: usize) {
@@ -500,10 +539,16 @@ impl Plugin for SubtractiveSynth {
                 self.apply(kind);
                 next += 1;
             }
-            let y = self.render_sample() * self.level.next();
-            for b in io.iter_mut().take(ch) {
+            let (l, r) = self.render_sample();
+            let g = self.level.next();
+            let (l, r) = (l * g, r * g);
+            for (c, b) in io.iter_mut().take(ch).enumerate() {
                 if let Some(x) = b.get_mut(n) {
-                    *x = y;
+                    *x = match c {
+                        0 => l,
+                        1 => r,
+                        _ => (l + r) * 0.5,
+                    };
                 }
             }
         }
@@ -544,6 +589,9 @@ impl Plugin for SubtractiveSynth {
         self.events.push(0, EventKind::AllOff);
     }
 }
+
+#[cfg(test)]
+mod tests;
 
 #[cfg(test)]
 mod queue_tests {
