@@ -27,6 +27,15 @@ pub fn specs() -> Vec<CommandSpec> {
             has_selection,
             load
         ),
+        cmd!(
+            "sampler.load",
+            "Load Sampler Sample From Session",
+            [],
+            None,
+            "{track?, clip?: audio clip id | source?: source id from assets.list, params?: {root_note, …}} → {track, source, name, frames, channels, sample_rate} — an instrument track plays audio already in the session (an imported file, a recording) through the built-in Sampler, made its instrument if it is not already. A clip gives its whole source file: the clip's trim is not applied. To bring a file in first, import it (the host's soundcraft:open with a WAV, AIFF or MP3 does)",
+            has_selection,
+            load_from_session
+        ),
         cmd!("mix.sampler_clear", "Clear Sampler Sample", [], None, "{track?}: the track's Sampler stops playing its sample", has_selection, clear),
     ]
 }
@@ -68,7 +77,6 @@ pub(crate) fn attach(e: &mut Engine, t: TrackId, name: &str, bytes: &[u8], path:
     if e.session().track(t).map(|tr| tr.kind) != Some(TrackKind::Instrument) {
         return Err(bad(id, "only instrument tracks have a sampler"));
     }
-    let info = soundcraft_dsp::plugin_info(SAMPLER).ok_or_else(|| bad(id, "the sampler is not available"))?;
     let ext = Path::new(name).extension().and_then(std::ffi::OsStr::to_str).map(str::to_ascii_lowercase);
     let (file, buf) = craft_audio::decode(bytes, ext.as_deref()).map_err(|err| EngineError::Io(format!("{name}: {err}")))?;
     if buf.frames() == 0 || buf.num_channels() == 0 {
@@ -76,10 +84,17 @@ pub(crate) fn attach(e: &mut Engine, t: TrackId, name: &str, bytes: &[u8], path:
     }
     let buf = crate::io::at_rate(buf, e.session().sample_rate.hz(), MAX_SAMPLE_VALUES)
         .map_err(|r| EngineError::Io(format!("{name}: {}", r.message("too long for a sample (ten minutes of 192 kHz stereo at most)"))))?;
-    let channels = buf.num_channels();
     let s = e.session_mut();
     let src = crate::io::add_source(s, name, buf, path, soundcraft_model::FileFormat::of(&file));
-    let (frames, rate, stem) = s.source(src).map_or((0, 0, String::new()), |x| (x.frames, x.sample_rate, x.name.clone()));
+    assign(e, id, t, src, values)
+}
+
+/// Makes source `src` the sample of track `t`'s Sampler, which becomes its instrument if it is
+/// not already; `values` are sampler parameters to set.
+fn assign(e: &mut Engine, id: &str, t: TrackId, src: soundcraft_model::SourceId, values: Vec<(String, f32)>) -> Result<Value> {
+    let info = soundcraft_dsp::plugin_info(SAMPLER).ok_or_else(|| bad(id, "the sampler is not available"))?;
+    let s = e.session_mut();
+    let (frames, rate, stem, channels) = s.source(src).map_or((0, 0, String::new(), 0), |x| (x.frames, x.sample_rate, x.name.clone(), x.channels));
     let tr = s.track_mut(t).ok_or_else(|| bad(id, "no track"))?;
     let keep = tr.instrument.as_ref().is_some_and(|i| i.plugin == SAMPLER);
     if !keep {
@@ -96,6 +111,53 @@ pub(crate) fn attach(e: &mut Engine, t: TrackId, name: &str, bytes: &[u8], path:
         }
     }
     Ok(json!({"track": t, "source": src, "name": stem, "frames": frames, "channels": channels, "sample_rate": rate}))
+}
+
+fn load_from_session(e: &mut Engine, p: &Value) -> Result<Value> {
+    let id = "sampler.load";
+    let t = instrument_track(e, id, p)?;
+    let info = soundcraft_dsp::plugin_info(SAMPLER).ok_or_else(|| bad(id, "the sampler is not available"))?;
+    let values = sampler_values(id, info, p)?;
+    let s = e.session();
+    let src = match (p.get("clip").and_then(Value::as_u64), p.get("source").and_then(Value::as_u64)) {
+        (Some(c), None) => match s.find_clip(soundcraft_model::ClipId(c)).map(|(_, c)| &c.content) {
+            Some(soundcraft_model::ClipContent::Audio { source, .. }) => *source,
+            Some(_) => return Err(bad(id, "not an audio clip")),
+            None => return Err(bad(id, "no such clip")),
+        },
+        (None, Some(x)) => soundcraft_model::SourceId(x),
+        _ => return Err(bad(id, "give one of `clip` (an audio clip id) or `source` (a source id from assets.list)")),
+    };
+    let source = s.source(src).ok_or_else(|| bad(id, "no such source"))?;
+    if !s.pool.contains(src) {
+        return Err(bad(id, format!("the audio of `{}` is not loaded", source.name)));
+    }
+    if source.sample_rate != s.sample_rate.hz() {
+        return Err(bad(
+            id,
+            format!(
+                "`{}` is at {} Hz, not the session's {} Hz: load the file with mix.sampler_load instead",
+                source.name,
+                source.sample_rate,
+                s.sample_rate.hz()
+            ),
+        ));
+    }
+    assign(e, id, t, src, values)
+}
+
+/// Sampler parameters given in `params`, clamped, checked before the session changes.
+fn sampler_values(id: &str, info: &soundcraft_dsp::PluginInfo, p: &Value) -> Result<Vec<(String, f32)>> {
+    let mut values = Vec::new();
+    if let Some(v) = p.get("params") {
+        let obj = v.as_object().ok_or_else(|| bad(id, "`params` must be an object"))?;
+        for (k, v) in obj {
+            let pi = info.param(k).ok_or_else(|| bad(id, format!("the sampler has no parameter `{k}`")))?;
+            let x = v.as_f64().filter(|x| x.is_finite()).ok_or_else(|| bad(id, format!("`{k}` must be a number")))?;
+            values.push((k.clone(), pi.clamp(x as f32)));
+        }
+    }
+    Ok(values)
 }
 
 fn clear(e: &mut Engine, p: &Value) -> Result<Value> {
@@ -355,6 +417,31 @@ mod tests {
         let src = soundcraft_model::SourceId(r["source"].as_u64().unwrap());
         e.session_mut().pool.remove(src);
         assert_eq!(peak(&render(&e, 1)[0]), 0.0);
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn loads_an_imported_clip_into_the_sampler() {
+        let d = dir("session");
+        let wav = d.join("hit.wav");
+        tone_wav(&wav, 220.0, 48_000, 0.5, 1);
+        let bytes = std::fs::read(&wav).unwrap();
+        let mut e = Engine::default();
+        // What the host's soundcraft:open does with an audio file.
+        crate::io::import_audio_bytes(&mut e, "hit.wav", &bytes, None, None, 0).unwrap();
+        let clip = e.session().tracks.iter().flat_map(|t| t.clips()).next().unwrap().id;
+        let t = instrument_track(&mut e);
+        add_notes(&mut e, t, &[(60, 0, 1)]);
+        let r = e.execute("sampler.load", &json!({"track": t.0, "clip": clip.0})).unwrap();
+        let ins = e.session().track(t).unwrap().instrument.clone().unwrap();
+        assert_eq!(ins.plugin, "sampler");
+        assert_eq!(ins.sample.map(|s| s.0), r["source"].as_u64());
+        let listed = e.execute("assets.list", &json!({})).unwrap();
+        assert!(listed["assets"].as_array().unwrap().iter().any(|a| a["id"] == r["source"]), "{listed}");
+        // Silence the imported clip's own track, so only the sampler sounds.
+        e.session_mut().tracks[0].mixer.mute = true;
+        assert!(peak(&render(&e, 1)[0]) > 0.05, "the sample plays");
+        assert!(e.execute("sampler.load", &json!({"track": t.0})).is_err(), "needs a clip or source");
         let _ = std::fs::remove_dir_all(d);
     }
 }

@@ -34,6 +34,33 @@ pub fn specs() -> Vec<CommandSpec> {
             always,
             plugins
         ),
+        cmd!(
+            query "assets.list",
+            "List Audio Assets",
+            [],
+            None,
+            "{} → {assets: [{id, name, channels, frames, sample_rate (Hz), duration_sec, loaded, clips}]} — the session's audio files (imported, recorded or rendered); clips counts the timeline clips that play each. Pass an id as `source` to sampler.load",
+            always,
+            |e, _| {
+                let s = e.session();
+                let uses = |id| {
+                    s.tracks
+                        .iter()
+                        .flat_map(|t| t.clips())
+                        .filter(|c| matches!(c.content, soundcraft_model::ClipContent::Audio { source, .. } if source == id))
+                        .count()
+                };
+                let assets: Vec<Value> = s
+                    .sources
+                    .iter()
+                    .map(|x| {
+                        let secs = x.frames as f64 / f64::from(x.sample_rate.max(1));
+                        json!({"id": x.id, "name": x.name, "channels": x.channels, "frames": x.frames, "sample_rate": x.sample_rate, "duration_sec": secs, "loaded": s.pool.contains(x.id), "clips": uses(x.id)})
+                    })
+                    .collect();
+                Ok(json!({"assets": assets}))
+            }
+        ),
         cmd!(query "engine.parity", "Parity Report", [], None, "{}", always, |_, _| Ok(crate::catalog::parity_json())),
         cmd!(query "session.format_time", "Format Time", [], None, "{at: samples, format?: bars_beats|min_secs|timecode|feet_frames|samples}", always, |e, p| {
             let at = position_param(e, "session.format_time", p, "at")?.unwrap_or(0);

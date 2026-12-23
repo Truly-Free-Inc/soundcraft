@@ -47,19 +47,43 @@ enum Kind {
     Ride,
 }
 
+/// The kit's note map: which MIDI note plays which sound (General-MIDI style).
+pub static DRUM_NOTE_MAP: [(u8, &str); 19] = [
+    (35, "kick"),
+    (36, "kick"),
+    (37, "clap"),
+    (38, "snare"),
+    (39, "clap"),
+    (40, "snare"),
+    (41, "floor tom"),
+    (42, "closed hat"),
+    (43, "floor tom"),
+    (44, "closed hat"),
+    (45, "low tom"),
+    (46, "open hat"),
+    (47, "mid tom"),
+    (48, "mid tom"),
+    (49, "crash"),
+    (50, "high tom"),
+    (51, "ride"),
+    (57, "crash"),
+    (59, "ride"),
+];
+
 fn kind_for(note: u8) -> Option<Kind> {
-    Some(match note {
-        35 | 36 => Kind::Kick,
-        38 | 40 => Kind::Snare,
-        37 | 39 => Kind::Clap,
-        42 | 44 => Kind::ClosedHat,
-        46 => Kind::OpenHat,
-        41 | 43 => Kind::Tom(82.0),
-        45 => Kind::Tom(110.0),
-        47 | 48 => Kind::Tom(147.0),
-        50 => Kind::Tom(196.0),
-        49 | 57 => Kind::Crash,
-        51 | 59 => Kind::Ride,
+    let name = DRUM_NOTE_MAP.iter().find(|(n, _)| *n == note)?.1;
+    Some(match name {
+        "kick" => Kind::Kick,
+        "snare" => Kind::Snare,
+        "clap" => Kind::Clap,
+        "closed hat" => Kind::ClosedHat,
+        "open hat" => Kind::OpenHat,
+        "floor tom" => Kind::Tom(82.0),
+        "low tom" => Kind::Tom(110.0),
+        "mid tom" => Kind::Tom(147.0),
+        "high tom" => Kind::Tom(196.0),
+        "crash" => Kind::Crash,
+        "ride" => Kind::Ride,
         _ => return None,
     })
 }

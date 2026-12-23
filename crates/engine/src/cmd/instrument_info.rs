@@ -1,0 +1,212 @@
+//! What an instrument track's built-in instrument is set to, and its factory presets, for agents:
+//! `instrument.info`, `instrument.params`, `instrument.presets`, `instrument.load_preset`.
+use super::{CommandSpec, always, bad, has_selection, str_param, track_param, tracks_required};
+
+use crate::{Engine, Result, cmd};
+use serde_json::{Value, json};
+use soundcraft_dsp::{PluginInfo, Unit, presets::factory_presets};
+use soundcraft_model::{Insert, TrackId, TrackKind};
+
+pub fn specs() -> Vec<CommandSpec> {
+    vec![
+        cmd!(
+            query "instrument.presets",
+            "List Instrument Presets",
+            [],
+            None,
+            "{instrument?: built-in instrument id (drum_synth, subtractive_synth, sampler) | track id or name} → [{instrument, name, presets: [{id, name}]}] — factory presets of every built-in instrument, or of one; load one with instrument.load_preset",
+            always,
+            presets
+        ),
+        cmd!(
+            "instrument.load_preset",
+            "Load Instrument Preset",
+            [],
+            None,
+            "{track?, preset: id from instrument.presets} → {track, instrument, preset, params} — sets every parameter of the track's built-in instrument to the preset (parameters the preset leaves out go to their defaults); the sampler keeps its sample. One undo step",
+            has_selection,
+            load_preset
+        ),
+        cmd!(
+            query "instrument.info",
+            "Instrument Info",
+            [],
+            None,
+            "{track?} → {track, instrument, name, built_in, presets, note_map, sample} — note_map lists which MIDI note plays which drum (drum_synth: 36 kick (also 35), 38 snare (40), 37 clap (39), 42 closed hat (44), 46 open hat, 41/43 floor tom, 45 low tom, 47/48 mid tom, 50 high tom, 49/57 crash, 51/59 ride); null for other instruments. sample: the sampler's source id",
+            has_selection,
+            info
+        ),
+        cmd!(
+            query "instrument.params",
+            "Instrument Parameters",
+            [],
+            None,
+            "{track?} → {track, instrument, params: [{id, name, value, default, min, max, unit, choices?, label?}]} — every parameter's effective value after clamping into min..max; unit: Db (dB), Hz, Ms (milliseconds), Percent (0..100), Semitones, Cents, Seconds, Ratio, Toggle (0|1), Choice (an index into choices; label names it), None (plain number such as a MIDI note 0..127)",
+            has_selection,
+            params
+        ),
+    ]
+}
+
+/// The instrument track `cmd` acts on, and its built-in instrument.
+fn built_in(e: &Engine, cmd: &str, p: &Value) -> Result<(TrackId, &'static PluginInfo)> {
+    let t = tracks_required(e, cmd, p)?.first().copied().ok_or_else(|| bad(cmd, "no track"))?;
+    let tr = e.session().track(t).ok_or_else(|| bad(cmd, "no track"))?;
+    if tr.kind != TrackKind::Instrument {
+        return Err(bad(cmd, "only instrument tracks have an instrument"));
+    }
+    let plugin =
+        tr.instrument.as_ref().map(|i| i.plugin.as_str()).ok_or_else(|| bad(cmd, "the track has no instrument: set one with mix.instrument"))?;
+    let info = soundcraft_dsp::plugin_info(plugin)
+        .ok_or_else(|| bad(cmd, format!("`{plugin}` is a hosted instrument: its parameters and presets live in the plugin")))?;
+    Ok((t, info))
+}
+
+fn effective(info: &PluginInfo, ins: Option<&Insert>) -> Vec<Value> {
+    info.params
+        .iter()
+        .map(|pi| {
+            let value = pi.clamp(ins.and_then(|i| i.params.get(pi.id).copied()).unwrap_or(pi.default));
+            let mut v = json!({"id": pi.id, "name": pi.name, "value": value, "default": pi.default, "min": pi.min, "max": pi.max, "unit": pi.unit});
+            if pi.unit == Unit::Choice {
+                v["choices"] = json!(pi.choices);
+                v["label"] = json!(pi.choices.get(value as usize));
+            }
+            v
+        })
+        .collect()
+}
+
+fn preset_list(info: &PluginInfo) -> Vec<Value> {
+    factory_presets(info.id).iter().map(|x| json!({"id": x.id, "name": x.name})).collect()
+}
+
+fn presets(e: &mut Engine, p: &Value) -> Result<Value> {
+    let cmd = "instrument.presets";
+    let instruments: Vec<&PluginInfo> = soundcraft_dsp::plugins().iter().copied().filter(|i| i.is_instrument).collect();
+    let chosen: Vec<&PluginInfo> = match p.get("instrument") {
+        None | Some(Value::Null) => instruments,
+        Some(Value::String(id)) if soundcraft_dsp::plugin_info(id).is_some() => instruments.into_iter().filter(|i| i.id == id.as_str()).collect(),
+        Some(_) => {
+            let t = track_param(e, cmd, p, "instrument")?.ok_or_else(|| bad(cmd, "no such instrument or track"))?;
+            let plugin = e
+                .session()
+                .track(t)
+                .and_then(|tr| tr.instrument.as_ref())
+                .map(|i| i.plugin.clone())
+                .ok_or_else(|| bad(cmd, "the track has no instrument"))?;
+            let info = soundcraft_dsp::plugin_info(&plugin)
+                .ok_or_else(|| bad(cmd, format!("`{plugin}` is a hosted instrument: its presets live in the plugin")))?;
+            vec![info]
+        }
+    };
+    if chosen.is_empty() {
+        return Err(bad(cmd, "not a built-in instrument"));
+    }
+    Ok(json!(chosen.iter().map(|i| json!({"instrument": i.id, "name": i.name, "presets": preset_list(i)})).collect::<Vec<_>>()))
+}
+
+fn load_preset(e: &mut Engine, p: &Value) -> Result<Value> {
+    let cmd = "instrument.load_preset";
+    let wanted = str_param(p, "preset").ok_or_else(|| bad(cmd, "`preset` required: an id from instrument.presets"))?;
+    let (t, info) = built_in(e, cmd, p)?;
+    let preset = factory_presets(info.id).iter().find(|x| x.id == wanted).ok_or_else(|| {
+        let ids: Vec<&str> = factory_presets(info.id).iter().map(|x| x.id).collect();
+        bad(cmd, format!("`{}` has no preset `{wanted}` (presets: {})", info.id, ids.join(", ")))
+    })?;
+    let ins = e.session_mut().track_mut(t).and_then(|tr| tr.instrument.as_mut()).ok_or_else(|| bad(cmd, "the track has no instrument"))?;
+    for pi in info.params {
+        let v = preset.params.iter().find(|(k, _)| *k == pi.id).map_or(pi.default, |(_, v)| *v);
+        ins.params.insert(pi.id.to_string(), pi.clamp(v));
+    }
+    let ins = ins.clone();
+    Ok(json!({"track": t, "instrument": info.id, "preset": preset.id, "params": effective(info, Some(&ins))}))
+}
+
+fn info(e: &mut Engine, p: &Value) -> Result<Value> {
+    let cmd = "instrument.info";
+    let t = tracks_required(e, cmd, p)?.first().copied().ok_or_else(|| bad(cmd, "no track"))?;
+    let tr = e.session().track(t).ok_or_else(|| bad(cmd, "no track"))?;
+    let ins = tr.instrument.as_ref().ok_or_else(|| bad(cmd, "the track has no instrument"))?;
+    let built = soundcraft_dsp::plugin_info(&ins.plugin);
+    let note_map = (ins.plugin == "drum_synth")
+        .then(|| soundcraft_dsp::plugins::drums::DRUM_NOTE_MAP.iter().map(|(n, d)| json!({"note": n, "drum": d})).collect::<Vec<_>>());
+    Ok(json!({
+        "track": t,
+        "instrument": ins.plugin,
+        "name": built.map(|i| i.name),
+        "built_in": built.is_some(),
+        "presets": built.map(preset_list).unwrap_or_default(),
+        "note_map": note_map,
+        "sample": ins.sample,
+    }))
+}
+
+fn params(e: &mut Engine, p: &Value) -> Result<Value> {
+    let (t, info) = built_in(e, "instrument.params", p)?;
+    let ins = e.session().track(t).and_then(|tr| tr.instrument.as_ref());
+    Ok(json!({"track": t, "instrument": info.id, "params": effective(info, ins)}))
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::Engine;
+    use serde_json::json;
+
+    fn instrument_track(e: &mut Engine, plugin: &str) -> u64 {
+        e.execute("track.new", &json!({"kind": "instrument"})).unwrap();
+        let t = e.session().tracks.last().unwrap().id.0;
+        e.execute("mix.instrument", &json!({"track": t, "plugin": plugin})).unwrap();
+        t
+    }
+
+    #[test]
+    fn loads_a_preset_in_one_undo_step_and_reports_effective_values() {
+        let mut e = Engine::default();
+        let t = instrument_track(&mut e, "subtractive_synth");
+        let listed = e.execute("instrument.presets", &json!({"instrument": t})).unwrap();
+        let preset = listed[0]["presets"].as_array().unwrap().iter().find(|x| x["id"] != "init").unwrap()["id"].as_str().unwrap().to_string();
+        let before = e.execute("instrument.params", &json!({"track": t})).unwrap();
+        let steps = e.undo_history().len();
+        e.execute("instrument.load_preset", &json!({"track": t, "preset": preset})).unwrap();
+        assert_eq!(e.undo_history().len(), steps + 1);
+        let after = e.execute("instrument.params", &json!({"track": t})).unwrap();
+        assert_ne!(before, after, "the preset changed something");
+        for x in after["params"].as_array().unwrap() {
+            let v = x["value"].as_f64().unwrap();
+            assert!(x["min"].as_f64().unwrap() <= v && v <= x["max"].as_f64().unwrap(), "{x}");
+        }
+        e.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(e.execute("instrument.params", &json!({"track": t})).unwrap(), before);
+        assert!(e.execute("instrument.load_preset", &json!({"track": t, "preset": "no_such"})).is_err());
+    }
+
+    #[test]
+    fn drum_info_lists_the_note_map() {
+        let mut e = Engine::default();
+        let t = instrument_track(&mut e, "drum_synth");
+        let i = e.execute("instrument.info", &json!({"track": t})).unwrap();
+        let map = i["note_map"].as_array().unwrap();
+        assert!(map.iter().any(|x| x["note"] == 36 && x["drum"] == "kick"));
+        let synth = instrument_track(&mut e, "subtractive_synth");
+        assert!(e.execute("instrument.info", &json!({"track": synth})).unwrap()["note_map"].is_null());
+        let all = e.execute("instrument.presets", &json!({})).unwrap();
+        assert!(all.as_array().unwrap().len() >= 3, "every built-in instrument");
+    }
+
+    #[test]
+    fn every_synth_and_drum_preset_sounds_without_clipping() {
+        for (plugin, pitches) in [("subtractive_synth", vec![48, 60, 64]), ("drum_synth", vec![36, 38, 42])] {
+            for preset in soundcraft_dsp::presets::factory_presets(plugin) {
+                let mut e = Engine::default();
+                let t = instrument_track(&mut e, plugin);
+                e.execute("instrument.load_preset", &json!({"track": t, "preset": preset.id})).unwrap();
+                let notes: Vec<_> = pitches.iter().map(|p| json!({"pitch": p, "start_ticks": 0, "length_ticks": 960})).collect();
+                e.execute("midi.new_clip", &json!({"track": t, "start": 0, "end": 96_000, "notes": notes})).unwrap();
+                let out = soundcraft_mix::render_range(e.session(), soundcraft_time::Range::new(0, 96_000), 512);
+                let peak = out.iter().flatten().fold(0.0f32, |m, v| m.max(v.abs()));
+                assert!(peak > 1e-3 && peak < 1.0, "{plugin}/{}: peak {peak}", preset.id);
+            }
+        }
+    }
+}

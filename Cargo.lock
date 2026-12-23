@@ -6303,6 +6303,7 @@ dependencies = [
  "craft-score",
  "craft-scraft-format",
  "craft-xml",
+ "image",
  "log",
  "proptest",
  "serde",
