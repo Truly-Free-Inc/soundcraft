@@ -135,7 +135,8 @@ fn mod_opcode_name(name: &str) -> Option<(ModTarget, u8, bool)> {
     if let Some(t) = base.strip_suffix("_curvecc") {
         return Some((mod_target(t)?, cc, true));
     }
-    let target = base.strip_suffix("_oncc").or_else(|| base.strip_suffix("_cc")).or_else(|| base.strip_prefix("ampeg_").and(base.strip_suffix("cc")))?;
+    let target =
+        base.strip_suffix("_oncc").or_else(|| base.strip_suffix("_cc")).or_else(|| base.strip_prefix("ampeg_").and(base.strip_suffix("cc")))?;
     Some((mod_target(target)?, cc, false))
 }
 

@@ -129,7 +129,11 @@ fn keys_and_velocities_pick_their_region_and_round_robins_alternate() {
     assert_eq!(r["channels"], 2, "one stereo sample makes the packed audio stereo");
     assert!(r["warnings"].to_string().contains("an_unknown_opcode"), "{r}");
     // key, velocity, start quarter, length
-    add_notes(&mut e, t, &[(53, 40, 0, 1), (66, 40, 2, 1), (78, 40, 4, 1), (53, 100, 6, 1), (53, 100, 8, 1), (53, 100, 10, 1), (66, 100, 12, 1), (66, 100, 14, 1)]);
+    add_notes(
+        &mut e,
+        t,
+        &[(53, 40, 0, 1), (66, 40, 2, 1), (78, 40, 4, 1), (53, 100, 6, 1), (53, 100, 8, 1), (53, 100, 10, 1), (66, 100, 12, 1), (66, 100, 14, 1)],
+    );
     let out = render(&e, 16 * Q);
     let heard: Vec<f32> = (0..8).map(|i| pitch_at(&out, 2 * i)).collect();
     let want = [200.0, 300.0, 420.0, 230.0, 260.0, 230.0, 340.0, 380.0];
@@ -145,7 +149,12 @@ fn pitch_keycenter_transposes_by_the_keys_distance() {
     // The low region (keycenter 53, 200 Hz) across its range, and the stereo FLAC/WAV high layer.
     add_notes(&mut e, t, &[(59, 40, 0, 1), (48, 40, 2, 1), (83, 40, 4, 1), (72, 40, 6, 1)]);
     let out = render(&e, 8 * Q);
-    let cases = [(0, 200.0 * 2f32.powf(6.0 / 12.0)), (2, 200.0 * 2f32.powf(-5.0 / 12.0)), (4, 420.0 * 2f32.powf(5.0 / 12.0)), (6, 420.0 * 2f32.powf(-6.0 / 12.0))];
+    let cases = [
+        (0, 200.0 * 2f32.powf(6.0 / 12.0)),
+        (2, 200.0 * 2f32.powf(-5.0 / 12.0)),
+        (4, 420.0 * 2f32.powf(5.0 / 12.0)),
+        (6, 420.0 * 2f32.powf(-6.0 / 12.0)),
+    ];
     for (q, want) in cases {
         let got = pitch_at(&out, q);
         assert!(near(got, want), "quarter {q}: {got} Hz, want {want}");
@@ -292,7 +301,8 @@ fn published_packs_load_and_play() {
         println!("SFZ_PACKS not set: no pack zips to load");
         return;
     };
-    let mut zips: Vec<_> = std::fs::read_dir(dir).unwrap().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "zip")).collect();
+    let mut zips: Vec<_> =
+        std::fs::read_dir(dir).unwrap().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "zip")).collect();
     zips.sort();
     assert!(!zips.is_empty(), "SFZ_PACKS names a folder with no zips");
     for zip in zips {

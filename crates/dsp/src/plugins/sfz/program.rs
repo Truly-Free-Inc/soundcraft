@@ -318,7 +318,15 @@ pub struct Program {
 
 impl Default for Program {
     fn default() -> Self {
-        Self { name: String::new(), regions: Vec::new(), sw_range: None, sw_default: None, cc_init: vec![0.0; 128], warnings: Vec::new(), curves: Vec::new() }
+        Self {
+            name: String::new(),
+            regions: Vec::new(),
+            sw_range: None,
+            sw_default: None,
+            cc_init: vec![0.0; 128],
+            warnings: Vec::new(),
+            curves: Vec::new(),
+        }
     }
 }
 

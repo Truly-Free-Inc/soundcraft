@@ -327,10 +327,7 @@ impl SfzPlayer {
         self.make_room(i, note);
         let (adjust, cents) = self.adjust(i);
         let Some(r) = self.program.regions.get(i) else { return };
-        let semis = (f32::from(note) - r.keycenter) * r.keytrack / 100.0
-            + (r.tune + cents) / 100.0
-            + self.p.v(TRANSPOSE)
-            + self.p.v(TUNE) / 100.0;
+        let semis = (f32::from(note) - r.keycenter) * r.keytrack / 100.0 + (r.tune + cents) / 100.0 + self.p.v(TRANSPOSE) + self.p.v(TUNE) / 100.0;
         let step = (2f64.powf(f64::from(semis) / 12.0) * f64::from(self.sample_sr) / f64::from(self.sr)).clamp(0.0, MAX_STEP);
         let mono = self.sample.as_deref().is_none_or(|s| s.num_channels() < 2);
         self.ages += 1;

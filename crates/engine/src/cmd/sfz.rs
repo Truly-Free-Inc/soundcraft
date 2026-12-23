@@ -147,7 +147,9 @@ fn load(e: &mut Engine, p: &Value) -> Result<Value> {
     let key = p.get("asset").ok_or_else(|| bad(id, "`asset` required: an id from sfz.instruments (import a .zip with sfz.import first)"))?;
     let max_seconds = match p.get("max_seconds") {
         None | Some(Value::Null) => None,
-        Some(v) => Some(v.as_f64().filter(|x| x.is_finite() && *x > 0.0).ok_or_else(|| bad(id, "`max_seconds` must be a number of seconds above 0"))?),
+        Some(v) => {
+            Some(v.as_f64().filter(|x| x.is_finite() && *x > 0.0).ok_or_else(|| bad(id, "`max_seconds` must be a number of seconds above 0"))?)
+        }
     };
     let values = player_values(id, p)?;
     let rate = e.session().sample_rate.hz();
@@ -193,7 +195,8 @@ fn mb(frames: usize, channels: usize) -> f64 {
 /// Drops a replaced instrument's packed audio when nothing else plays it (undo still has it).
 fn forget_unused(e: &mut Engine, src: SourceId) {
     let s = e.session();
-    let in_clip = s.tracks.iter().flat_map(|t| t.clips()).any(|c| matches!(c.content, soundcraft_model::ClipContent::Audio { source, .. } if source == src));
+    let in_clip =
+        s.tracks.iter().flat_map(|t| t.clips()).any(|c| matches!(c.content, soundcraft_model::ClipContent::Audio { source, .. } if source == src));
     let in_instrument = s.tracks.iter().any(|t| t.instrument.as_ref().is_some_and(|i| i.sample == Some(src)));
     if !in_clip && !in_instrument {
         let s = e.session_mut();
@@ -264,7 +267,11 @@ fn info(e: &mut Engine, p: &Value) -> Result<Value> {
     let id = "sfz.info";
     let t = instrument_track(e, id, p)?;
     let s = e.session();
-    let ins = s.track(t).and_then(|tr| tr.instrument.as_ref()).filter(|i| i.plugin == SFZ).ok_or_else(|| bad(id, "the track's instrument is not an SFZ instrument: load one with sfz.load"))?;
+    let ins = s
+        .track(t)
+        .and_then(|tr| tr.instrument.as_ref())
+        .filter(|i| i.plugin == SFZ)
+        .ok_or_else(|| bad(id, "the track's instrument is not an SFZ instrument: load one with sfz.load"))?;
     let prog = program_of(ins).ok_or_else(|| bad(id, "the SFZ instrument has no mapping: load one with sfz.load"))?;
     let mut v = summary(&prog);
     let audio = ins.sample.and_then(|src| s.source(src));

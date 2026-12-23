@@ -1,10 +1,10 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use super::SfzPlayer;
 use super::compile::{Placement, key, place};
 use super::parse::{SfzFiles, Token, parse, tokens};
 use super::program::{LoopMode, Program, Trigger};
-use super::SfzPlayer;
 use crate::{Plugin, SampleBuffer, SampleSource};
 
 struct Mem(HashMap<String, String>);

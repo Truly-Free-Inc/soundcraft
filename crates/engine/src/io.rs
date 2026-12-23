@@ -20,10 +20,10 @@ mod render;
 mod session;
 mod strip;
 
+pub use crate::cmd::sfz::import_zip_bytes as import_sfz_zip;
 use bundle::BundleLimits;
 pub use bundle::{BUNDLE_EXTENSION, open_session_bytes, session_bundle};
 pub use import::{DecodedImport, add_source, decode_import, import_audio_bytes, load_sampler_bytes, relink_videos};
-pub use crate::cmd::sfz::import_zip_bytes as import_sfz_zip;
 pub(crate) use import::{MAX_IMPORT_SAMPLES, at_rate, place_decoded};
 pub use midi::{export_midi, import_midi_bytes};
 pub use midi_take::{
