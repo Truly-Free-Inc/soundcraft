@@ -365,15 +365,8 @@ impl<'a> Walk<'a> {
 /// Reads an expanded instrument's regions.
 pub fn parse_text(text: &str, warnings: Warnings) -> Parsed {
     let parsed = Parsed { cc_init: vec![0.0; 128], warnings, ..Parsed::default() };
-    let mut w = Walk {
-        control: Control::default(),
-        global: Vec::new(),
-        master: Vec::new(),
-        group: Vec::new(),
-        region: None,
-        level: Level::None,
-        parsed,
-    };
+    let mut w =
+        Walk { control: Control::default(), global: Vec::new(), master: Vec::new(), group: Vec::new(), region: None, level: Level::None, parsed };
     for t in tokens(text) {
         match t {
             Token::Header(h) => w.header(h),

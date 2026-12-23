@@ -170,9 +170,9 @@ impl SfzPlayer {
         }
     }
 
-    fn note_on(&mut self, note: u8, vel: u8) {
+    fn key_down(&mut self, note: u8, vel: u8) {
         if vel == 0 {
-            return self.note_off(note);
+            return self.key_up(note);
         }
         if self.program.sw_range.is_some_and(|(lo, hi)| (lo..=hi).contains(&note)) {
             self.last_sw = Some(note);
@@ -190,7 +190,7 @@ impl SfzPlayer {
         });
     }
 
-    fn note_off(&mut self, note: u8) {
+    fn key_up(&mut self, note: u8) {
         let sustain = self.cc_value(SUSTAIN_CC as u8) >= 64.0;
         let Some(k) = self.keys.get_mut(usize::from(note)) else { return };
         if !k.down {
@@ -320,8 +320,8 @@ impl SfzPlayer {
 
     fn apply(&mut self, e: Ev) {
         match e {
-            Ev::On(n, v) => self.note_on(n.min(127), v.min(127)),
-            Ev::Off(n) => self.note_off(n.min(127)),
+            Ev::On(n, v) => self.key_down(n.min(127), v.min(127)),
+            Ev::Off(n) => self.key_up(n.min(127)),
             Ev::Cc(c, v) => self.controller(c, v),
             Ev::Bend(b) => self.bend = b,
             Ev::AllOff => self.all_off(),

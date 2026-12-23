@@ -51,7 +51,10 @@ fn note_names_follow_middle_c_as_c4() {
 #[test]
 fn defines_and_includes_expand_in_order_mid_line() {
     let files = mem(&[
-        ("inst/main.sfz", "#define $EXT wav\n<control> default_path=Samples\\Soft\\ // comment\n<global> volume=-3\n<group> #include \"inc/v1.txt\" lovel=1 hivel=64 #include \"inc/r.txt\"\n<group> #include \"inc/v2.txt\" lovel=65 hivel=127 #include \"inc/r.txt\"\n/* block\ncomment */ <region> sample=../Other/x.$EXT bogus_opcode=1"),
+        (
+            "inst/main.sfz",
+            "#define $EXT wav\n<control> default_path=Samples\\Soft\\ // comment\n<global> volume=-3\n<group> #include \"inc/v1.txt\" lovel=1 hivel=64 #include \"inc/r.txt\"\n<group> #include \"inc/v2.txt\" lovel=65 hivel=127 #include \"inc/r.txt\"\n/* block\ncomment */ <region> sample=../Other/x.$EXT bogus_opcode=1",
+        ),
         ("inst/inc/v1.txt", "#define $VEL p"),
         ("inst/inc/v2.txt", "#define $VEL f"),
         ("inst/inc/r.txt", "<region> sample=C4$VEL.$EXT key=60\n<region> sample=D#4$VEL.$EXT key=63"),

@@ -14,7 +14,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "List Instrument Presets",
             [],
             None,
-            "{instrument?: built-in instrument id (drum_synth, subtractive_synth, sampler) | track id or name} → [{instrument, name, presets: [{id, name}]}] — factory presets of every built-in instrument, or of one; load one with instrument.load_preset",
+            "{instrument?: built-in instrument id (drum_synth, subtractive_synth, sampler, sfz) | track id or name} → [{instrument, name, presets: [{id, name}]}] — factory presets of every built-in instrument, or of one; load one with instrument.load_preset",
             always,
             presets
         ),
@@ -32,7 +32,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Instrument Info",
             [],
             None,
-            "{track?} → {track, instrument, name, built_in, presets, note_map, sample} — note_map lists which MIDI note plays which drum (drum_synth: 36 kick (also 35), 38 snare (40), 37 clap (39), 42 closed hat (44), 46 open hat, 41/43 floor tom, 45 low tom, 47/48 mid tom, 50 high tom, 49/57 crash, 51/59 ride); null for other instruments. sample: the sampler's source id",
+            "{track?} → {track, instrument, name, built_in, presets, note_map, sample} — note_map lists which MIDI note plays which drum (drum_synth: 36 kick (also 35), 38 snare (40), 37 clap (39), 42 closed hat (44), 46 open hat, 41/43 floor tom, 45 low tom, 47/48 mid tom, 50 high tom, 49/57 crash, 51/59 ride); null for other instruments. sample: the sampler's (or SFZ player's) source id. sfz: for an SFZ instrument, what it maps (see sfz.info), else null",
             has_selection,
             info
         ),
@@ -139,6 +139,7 @@ fn info(e: &mut Engine, p: &Value) -> Result<Value> {
         "presets": built.map(preset_list).unwrap_or_default(),
         "note_map": note_map,
         "sample": ins.sample,
+        "sfz": super::sfz::program_of(ins).as_ref().map(super::sfz::summary),
     }))
 }
 

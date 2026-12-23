@@ -216,6 +216,8 @@ pub struct Engine {
     /// The sample rate each imported audio file had before it was converted to the session's
     /// (by source id), for `assets.list`. Not saved: a reopened session no longer knows it.
     pub(crate) original_rates: std::collections::HashMap<u64, u32>,
+    /// SFZ archives imported for `sfz.load` (not saved: a loaded instrument no longer needs them).
+    pub(crate) sfz: cmd::sfz::Archives,
 }
 
 impl Default for Engine {
@@ -249,6 +251,7 @@ impl Engine {
             last_selection: None,
             imports: Vec::new(),
             original_rates: std::collections::HashMap::new(),
+            sfz: cmd::sfz::Archives::default(),
         }
     }
 

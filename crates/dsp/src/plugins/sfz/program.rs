@@ -298,8 +298,15 @@ impl Reader<'_> {
 
 const LOOPS: [LoopMode; 4] = [LoopMode::NoLoop, LoopMode::OneShot, LoopMode::Continuous, LoopMode::Sustain];
 const TRIGGERS: [Trigger; 4] = [Trigger::Attack, Trigger::Release, Trigger::First, Trigger::Legato];
-const FILTERS: [FilterKind; 7] =
-    [FilterKind::None, FilterKind::LowPass1, FilterKind::LowPass2, FilterKind::HighPass1, FilterKind::HighPass2, FilterKind::BandPass2, FilterKind::BandReject2];
+const FILTERS: [FilterKind; 7] = [
+    FilterKind::None,
+    FilterKind::LowPass1,
+    FilterKind::LowPass2,
+    FilterKind::HighPass1,
+    FilterKind::HighPass2,
+    FilterKind::BandPass2,
+    FilterKind::BandReject2,
+];
 const OFF_MODES: [OffMode; 3] = [OffMode::Fast, OffMode::Normal, OffMode::Time];
 
 fn index_of<T: PartialEq>(all: &[T], v: &T) -> u8 {

@@ -227,13 +227,11 @@ impl Build {
         let n = |prefix: &str| name.strip_prefix(prefix).and_then(|n| n.parse::<u8>().ok()).filter(|n| *n < 128);
         let v = num(value).map_or(0, |v| u7(v.round() as i32));
         let set = |list: &mut Vec<CcRange>, cc: u8, lo: Option<u8>, hi: Option<u8>| {
-            match list.iter_mut().find(|c| c.cc == cc) {
-                Some(c) => {
-                    c.lo = lo.unwrap_or(c.lo);
-                    c.hi = hi.unwrap_or(c.hi);
-                }
-                None if list.len() < MAX_CONDITIONS => list.push(CcRange { cc, lo: lo.unwrap_or(0), hi: hi.unwrap_or(127) }),
-                None => {}
+            if let Some(c) = list.iter_mut().find(|c| c.cc == cc) {
+                c.lo = lo.unwrap_or(c.lo);
+                c.hi = hi.unwrap_or(c.hi);
+            } else if list.len() < MAX_CONDITIONS {
+                list.push(CcRange { cc, lo: lo.unwrap_or(0), hi: hi.unwrap_or(127) });
             }
         };
         if let Some(cc) = n("on_locc").or_else(|| n("on_hicc")) {

@@ -209,7 +209,9 @@ impl SampleSource for PoolSample {
 }
 
 /// Hands a strip's instrument the audio of its insert's sample source when it changed (a new
-/// sample, a cleared one, or a new instance). Missing media plays nothing.
+/// sample, a cleared one, or a new instance). Missing media plays nothing. A built-in instrument
+/// whose sample comes with a stored state (the SFZ player's mapping into the audio) gets that
+/// state first: every new mapping comes with new audio, so they change together, undo included.
 pub(crate) fn sync_sample(strip: &mut Strip, want: Option<&soundcraft_model::Insert>, s: &Session) {
     let audio = want.and_then(|i| i.sample).and_then(|id| s.pool.get(id));
     let same = match (strip.sample.as_ref(), audio) {
@@ -221,6 +223,9 @@ pub(crate) fn sync_sample(strip: &mut Strip, want: Option<&soundcraft_model::Ins
         return;
     }
     if let Some(inst) = strip.instrument.as_mut() {
+        if let Some(state) = want.filter(|i| !crate::is_third_party(&i.plugin)).and_then(soundcraft_model::Insert::state_bytes) {
+            inst.plugin.load_state(&state);
+        }
         let shared = audio.map(|a| Arc::new(PoolSample(Arc::clone(a))) as Arc<dyn SampleSource>);
         inst.plugin.set_sample(shared);
     }

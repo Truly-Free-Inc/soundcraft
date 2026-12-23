@@ -89,6 +89,8 @@ enum Purpose {
     Session,
     Audio,
     Midi,
+    /// A ZIP holding an SFZ instrument and its samples, kept for `sfz.load`.
+    Sfz,
 }
 
 const SESSION_EXTS: &[&str] = &[io::BUNDLE_EXTENSION, soundcraft_model::SESSION_EXTENSION];
@@ -102,6 +104,8 @@ impl Purpose {
             Self::Session
         } else if MIDI_EXTS.contains(&ext.as_str()) {
             Self::Midi
+        } else if ext == "zip" {
+            Self::Sfz
         } else {
             Self::Audio
         }
@@ -122,6 +126,7 @@ impl Purpose {
             Self::Session => (localization::text("SoundCraft Session").to_owned(), SESSION_EXTS.to_vec()),
             Self::Audio => (localization::text("Audio").to_owned(), craft_audio::DECODE_EXTENSIONS.to_vec()),
             Self::Midi => (localization::text("MIDI").to_owned(), MIDI_EXTS.to_vec()),
+            Self::Sfz => ("ZIP".to_owned(), vec!["zip"]),
         }
     }
 }
@@ -218,6 +223,8 @@ impl WebShell {
                     localized_format!("Imported {name}", name = name)
                 })
             }
+            // Not an edit: the archive waits in memory for `sfz.load`.
+            Purpose::Sfz => io::import_sfz_zip(e, &name, bytes).map(|_| localized_format!("Imported {name}", name = name)),
         };
         self.app.ui.status = result.unwrap_or_else(|err| {
             if from_host {

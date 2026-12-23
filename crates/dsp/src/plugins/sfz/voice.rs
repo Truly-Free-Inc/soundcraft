@@ -46,8 +46,7 @@ fn samples(seconds: f32, sr: f32) -> u32 {
 }
 
 impl Env {
-    const IDLE: Env =
-        Env { stage: Stage::Idle, level: 0.0, left: 0, attack_step: 1.0, hold: 0, decay_coef: 0.0, sustain: 1.0, release_coef: 0.0 };
+    const IDLE: Env = Env { stage: Stage::Idle, level: 0.0, left: 0, attack_step: 1.0, hold: 0, decay_coef: 0.0, sustain: 1.0, release_coef: 0.0 };
 
     fn start(e: &Envelope, sr: f32) -> Env {
         let attack = samples(e.attack.max(MIN_EDGE / 2.0), sr).max(1);
