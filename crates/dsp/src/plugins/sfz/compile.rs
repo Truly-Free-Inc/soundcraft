@@ -276,10 +276,10 @@ impl Build {
             return true;
         }
         let amount = v.clamp(-1e6, 1e6) as f32;
-        match self.r.mods.iter_mut().find(|m| (m.target, m.cc) == (target, cc)) {
-            Some(m) => m.amount = amount,
-            None if self.r.mods.len() < MAX_MODS => self.r.mods.push(CcMod { target, cc, amount, curve: 0 }),
-            None => {}
+        if let Some(m) = self.r.mods.iter_mut().find(|m| (m.target, m.cc) == (target, cc)) {
+            m.amount = amount;
+        } else if self.r.mods.len() < MAX_MODS {
+            self.r.mods.push(CcMod { target, cc, amount, curve: 0 });
         }
         true
     }
