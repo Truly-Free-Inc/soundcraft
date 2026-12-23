@@ -31,7 +31,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Load Library Sample",
             [],
             None,
-            "{id, track?: instrument track id or name (left out: a new instrument track named after the sample), asTrackClip?: false (true also puts the sample on a new audio track as a clip at the session start), params?: {root_note, transpose, attack, release, …}} → {track, source, name, frames, channels, sample_rate, rootNote, playMode, clipTrack?, clip?} — imports the sample into the session as an audio asset (listed by assets.list) and makes it the track's Sampler sample, the Sampler becoming its instrument if it is not already; one undo step. The Sampler is set to One Shot, so a short note plays the whole sample, and its root note to the sample's rootNote (60 for untuned samples): that key plays the sample at its own pitch. `params` override both",
+            "{id, track?: instrument track id or name (left out: a new instrument track named after the sample's display name, e.g. kick-punchy-01 → \"Kick Punchy 01\"), asTrackClip?: false (true also puts the sample on a new audio track as a clip at the session start), params?: {root_note, transpose, attack, release, …}} → {track, trackName, source, name, frames, channels, sample_rate, rootNote, playMode, clipTrack?, clipTrackName?, clip?} — imports the sample into the session as an audio asset (listed by assets.list) and makes it the track's Sampler sample, the Sampler becoming its instrument if it is not already; one undo step. The Sampler is set to One Shot, so a short note plays the whole sample, and its root note to the sample's rootNote (60 for untuned samples): that key plays the sample at its own pitch. `params` override both. Later commands name the track by `track` (its id) or `trackName`, not by the sample id",
             always,
             load
         ),
@@ -137,6 +137,7 @@ fn load(e: &mut Engine, p: &Value) -> Result<Value> {
     let root_out = values.iter().find(|(k, _)| k == "root_note").map_or(f32::from(root), |(_, v)| *v);
     let play = values.iter().find(|(k, _)| k == "play_mode").map_or(ONE_SHOT, |(_, v)| *v);
     let mut out = super::sampler::attach(e, t, &name, &bytes, None, values)?;
+    out["trackName"] = json!(e.session().track(t).map(|x| x.name.clone()));
     out["rootNote"] = json!(root_out);
     out["playMode"] = json!(if play >= 0.5 { "one_shot" } else { "gate" });
     if as_clip {
@@ -149,6 +150,7 @@ fn load(e: &mut Engine, p: &Value) -> Result<Value> {
         let cid = s.new_clip_id();
         crate::edit::place_clip(s, track, Clip::audio(cid, stem, src, 0, 0, frames));
         out["clipTrack"] = json!(track);
+        out["clipTrackName"] = json!(s.track(track).map(|x| x.name.clone()));
         out["clip"] = json!(cid);
     }
     Ok(out)

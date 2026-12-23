@@ -187,3 +187,14 @@ fn provide_takes_only_library_files() {
     library::provide(file, bytes).unwrap();
     assert!(library::provided(file));
 }
+
+#[test]
+fn load_names_its_new_track_after_the_sample_and_says_so() {
+    let mut e = Engine::default();
+    let r = e.execute("library.load", &json!({"id": "kick-bigroom-01", "asTrackClip": true})).unwrap();
+    let name = library::find("kick-bigroom-01").unwrap().name.clone();
+    assert_eq!(r["trackName"], name.as_str(), "{r}");
+    assert!(r["clipTrackName"].as_str().is_some_and(|n| n.starts_with(name.as_str())), "{r}");
+    // A later command takes the name it was given back.
+    e.execute("midi.new_clip", &json!({"track": r["trackName"], "notes": [{"pitch": 36, "start_ticks": 0}]})).unwrap();
+}

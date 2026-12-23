@@ -38,6 +38,8 @@ mod perception_draw;
 mod plugin_state;
 mod preview;
 mod query;
+#[cfg(test)]
+mod render_bars_tests;
 pub(crate) mod sampler;
 mod setup_more;
 pub(crate) mod sfz;

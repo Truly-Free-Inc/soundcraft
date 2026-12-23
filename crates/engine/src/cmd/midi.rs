@@ -15,7 +15,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "New MIDI Clip",
             ["Clip"],
             None,
-            "{track, start?, end?|length?, notes?: [{pitch, start_ticks, length_ticks?: 480, velocity?: 100, channel?: 0}]} (default: the edit selection, or 1 bar) — start/end/length are positions; note times are ticks from the clip start, 960 ticks per quarter note (notes also take start/length, as midi.notes returns them). Every note is checked first: one bad note fails the call, naming its index",
+            "{track, start?, end?|length?, notes?: [{pitch, start_ticks, length_ticks?: 480, velocity?: 100, channel?: 0}]} (default: the edit selection, or 1 bar; given notes and no end/length, the clip grows to hold them, to the next bar line) → {clip, start, end, notes, notesPastClipEnd: notes at or after the clip end, which never play} — start/end/length are positions; note times are ticks from the clip start, 960 ticks per quarter note (notes also take start/length, as midi.notes returns them). Every note is checked first: one bad note fails the call, naming its index",
             has_tracks,
             new_clip
         ),
@@ -24,7 +24,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Add Note",
             [],
             None,
-            "{clip, pitch, start_ticks, length_ticks?: 480, velocity?: 100, channel?: 0} — ticks from the clip start, 960 ticks per quarter note; for many notes use midi.notes_add",
+            "{clip, pitch, start_ticks, length_ticks?: 480, velocity?: 100, channel?: 0} → {index, notes, notesPastClipEnd: notes at or after the clip end, which never play} — ticks from the clip start, 960 ticks per quarter note; for many notes use midi.notes_add",
             always,
             note_add
         ),
@@ -33,7 +33,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Add Notes",
             [],
             None,
-            "{clip, notes: [{pitch, start_ticks, length_ticks?: 480, velocity?: 100, channel?: 0}]} → {added, notes, indices} — one undo step; ticks from the clip start, 960 ticks per quarter note (notes also take start/length, as midi.notes returns them). Every note is checked first: one bad note adds none and names its index",
+            "{clip, notes: [{pitch, start_ticks, length_ticks?: 480, velocity?: 100, channel?: 0}]} → {added, notes, indices, notesPastClipEnd: notes at or after the clip end, which never play} — one undo step; ticks from the clip start, 960 ticks per quarter note (notes also take start/length, as midi.notes returns them). Every note is checked first: one bad note adds none and names its index",
             always,
             notes_add
         ),
@@ -94,6 +94,22 @@ fn new_clip(e: &mut Engine, p: &Value) -> Result<Value> {
         None | Some(Value::Null) => None,
         Some(_) => Some(parse_notes("midi.new_clip", p)?),
     };
+    // Without an end or length the clip grows to hold its notes, to the next bar line: a note past
+    // a clip's end never plays, and nothing else would say so.
+    let open_ended = ["end", "length"].iter().all(|k| p.get(*k).is_none_or(Value::is_null));
+    if let (true, Some(n)) = (open_ended, &notes)
+        && let Some(last) = n.iter().map(|x| x.start.saturating_add(x.length)).max()
+    {
+        let s = e.session();
+        let base = s.tempo.samples_to_ticks(r.start, s.sample_rate);
+        let needed = s.tempo.tick_to_samples(base.saturating_add(last), s.sample_rate);
+        if needed > r.end {
+            let bar = soundcraft_time::GridValue::Note { value: soundcraft_time::NoteValue::Bar, dotted: false, triplet: false };
+            let line = bar.line_at_or_before(needed, s.sample_rate, &s.tempo, s.frame_rate);
+            let end = if line < needed { bar.next_line(line, s.sample_rate, &s.tempo, s.frame_rate) } else { line };
+            r = soundcraft_time::Range::new(r.start, end.max(needed));
+        }
+    }
     let mut seq = Sequence::default();
     if let Some(n) = &notes {
         seq.notes.extend_from_slice(n);
@@ -106,8 +122,19 @@ fn new_clip(e: &mut Engine, p: &Value) -> Result<Value> {
     let mut out = json!({"clip": id, "start": r.start, "end": r.end});
     if let Some(n) = notes {
         out["notes"] = json!(n.len());
+        out["notesPastClipEnd"] = json!(past_end(e, id));
     }
     Ok(out)
+}
+
+/// Notes of clip `id` that start at or after its end: they never play.
+fn past_end(e: &Engine, id: ClipId) -> usize {
+    let s = e.session();
+    let Some((_, clip)) = s.find_clip(id) else { return 0 };
+    let ClipContent::Midi { sequence } = &clip.content else { return 0 };
+    let base = s.tempo.samples_to_ticks(clip.start, s.sample_rate);
+    let len = s.tempo.samples_to_ticks(clip.end(), s.sample_rate).saturating_sub(base);
+    sequence.notes.iter().filter(|n| n.start >= len).count()
 }
 
 /// Reads `notes` for a bulk add, checking every note before any is used so a bad one changes nothing.
@@ -162,7 +189,8 @@ fn notes_add(e: &mut Engine, p: &Value) -> Result<Value> {
         }
     }
     indices.sort_unstable();
-    Ok(json!({"added": added.len(), "notes": seq.notes.len(), "indices": indices}))
+    let total = seq.notes.len();
+    Ok(json!({"added": added.len(), "notes": total, "indices": indices, "notesPastClipEnd": past_end(e, id)}))
 }
 
 fn note_add(e: &mut Engine, p: &Value) -> Result<Value> {
@@ -179,7 +207,8 @@ fn note_add(e: &mut Engine, p: &Value) -> Result<Value> {
     seq.notes.push(n);
     seq.sort();
     let index = seq.notes.iter().position(|x| *x == n).unwrap_or(0);
-    Ok(json!({"index": index, "notes": seq.notes.len()}))
+    let total = seq.notes.len();
+    Ok(json!({"index": index, "notes": total, "notesPastClipEnd": past_end(e, id)}))
 }
 
 fn note_edit(e: &mut Engine, p: &Value) -> Result<Value> {
