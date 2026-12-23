@@ -104,7 +104,11 @@ fn presets_and_set_preset() {
     e.execute("soundfont.set_preset", &json!({"track": t, "bank": 128, "program": 0})).unwrap();
     e.execute("instrument.load_preset", &json!({"track": t, "preset": "hall"})).unwrap();
     let info = e.execute("instrument.info", &json!({"track": t})).unwrap();
-    assert_eq!((info["soundfont"]["asset"].as_u64(), info["soundfont"]["bank"].as_u64()), (Some(asset), Some(128)), "a preset keeps the font: {info}");
+    assert_eq!(
+        (info["soundfont"]["asset"].as_u64(), info["soundfont"]["bank"].as_u64()),
+        (Some(asset), Some(128)),
+        "a preset keeps the font: {info}"
+    );
     assert_eq!(e.execute("instrument.info", &json!({"track": t})).unwrap()["soundfont"]["preset"], "Test Kit");
 }
 
