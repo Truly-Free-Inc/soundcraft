@@ -286,8 +286,9 @@ pub fn track_param(e: &Engine, cmd: &str, p: &Value, key: &str) -> Result<Option
 /// its kind, and how to get an instrument track playing `instrument`.
 pub(crate) fn not_instrument_track(id: TrackId, name: &str, kind: soundcraft_model::TrackKind, instrument: &str) -> String {
     format!(
-        "track {} ({name}) is a {} track, and only instrument tracks have an instrument. Pass an instrument track as `track` (session.inspect lists each track's kind), or make one with track.new {{kind: \"instrument\", instrument: \"{instrument}\"}} and pass the id it returns.",
+        "track {} ({name}) is {} {} track, and only instrument tracks have an instrument. Pass an instrument track as `track` (session.inspect lists each track's kind), or make one with track.new {{kind: \"instrument\", instrument: \"{instrument}\"}} and pass the id it returns.",
         id.0,
+        if kind.id().starts_with(['a', 'e', 'i', 'o', 'u']) { "an" } else { "a" },
         kind.id()
     )
 }

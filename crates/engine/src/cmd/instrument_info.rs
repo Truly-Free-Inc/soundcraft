@@ -311,5 +311,8 @@ mod tests {
         }
         let msg = refusal(&mut e, "wavetable.set", json!({"track": t, "table": "formant"}));
         assert!(msg.contains(r#"instrument: "wavetable_synth"}"#), "{msg}");
+        let audio = e.execute("track.new", &json!({"kind": "audio", "name": "Vox"})).unwrap()["tracks"][0].as_u64().unwrap();
+        let msg = refusal(&mut e, "wavetable.set", json!({"track": audio, "table": "formant"}));
+        assert!(msg.contains(&format!("track {audio} (Vox) is an audio track, and only instrument tracks")), "{msg}");
     }
 }
