@@ -172,6 +172,25 @@ static SAMPLER: [Preset; 4] = [
     },
 ];
 
+/// The SoundFont player's presets set its level and effect sends; the font and its bank and
+/// program (`kept_by_presets`) stay as they are.
+static SOUNDFONT: [Preset; 5] = [
+    Preset { id: "init", name: "Default", params: &[] },
+    Preset { id: "dry", name: "Dry", params: &[("reverb", 0.0), ("chorus", 0.0)] },
+    Preset { id: "room", name: "Room", params: &[("reverb", 30.0), ("chorus", 0.0)] },
+    Preset { id: "hall", name: "Hall", params: &[("reverb", 60.0), ("chorus", 10.0)] },
+    Preset { id: "ensemble", name: "Ensemble", params: &[("reverb", 35.0), ("chorus", 50.0)] },
+];
+
+/// Parameters of built-in plugin `plugin` that loading a factory preset leaves alone: what it
+/// plays rather than how (the SoundFont player's font, bank and program).
+pub fn kept_by_presets(plugin: &str) -> &'static [&'static str] {
+    match plugin {
+        "soundfont" => &["font", "bank", "program"],
+        _ => &[],
+    }
+}
+
 /// The factory presets of built-in plugin `plugin`, first the one that resets to defaults; none
 /// for a plugin without presets.
 pub fn factory_presets(plugin: &str) -> &'static [Preset] {
@@ -179,6 +198,7 @@ pub fn factory_presets(plugin: &str) -> &'static [Preset] {
         "subtractive_synth" => &SYNTH,
         "drum_synth" => &DRUMS,
         "sampler" => &SAMPLER,
+        "soundfont" => &SOUNDFONT,
         _ => &[],
     }
 }

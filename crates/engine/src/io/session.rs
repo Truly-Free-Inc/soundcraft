@@ -58,6 +58,8 @@ pub(crate) fn open_session_linked(e: &mut Engine, path: &Path, links: &Path) -> 
         }
     }
     missing.extend(relink_videos(&mut s, links));
+    let fonts = links.parent().map(Path::to_path_buf).unwrap_or_default();
+    crate::cmd::soundfont::relink(&mut s, |rel| read_file(fonts.join(rel)).ok(), &mut missing);
     s.folder = Some(dir);
     e.replace_session(s);
     // Save writes back to `e.path`, which is text: a session at a name that isn't valid Unicode

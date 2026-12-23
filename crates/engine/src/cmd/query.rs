@@ -39,7 +39,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "List Audio Assets",
             [],
             None,
-            "{} → {assets: [{id, name, channels, frames, sample_rate (Hz), original_sample_rate, duration_sec, loaded, clips}]} — the session's audio files (imported, recorded or rendered); clips counts the timeline clips that play each. Imported audio is converted to the session's rate, so sample_rate is always the session's and frames count at it; original_sample_rate is the file's own rate (null when not known, e.g. after reopening). Pass an id as `source` to sampler.load",
+            "{} → {assets: [{id, name, channels, frames, sample_rate (Hz), original_sample_rate, duration_sec, loaded, clips}]} — the session's audio files (imported, recorded or rendered); clips counts the timeline clips that play each. Imported audio is converted to the session's rate, so sample_rate is always the session's and frames count at it; original_sample_rate is the file's own rate (null when not known, e.g. after reopening). Pass an id as `source` to sampler.load. soundfonts: [{asset, name, title, bytes, presets, tracks}] — SoundFont (.sf2) files loaded with soundfont.import or the host's soundcraft:open, for soundfont.load",
             always,
             |e, _| {
                 let s = e.session();
@@ -61,7 +61,7 @@ pub fn specs() -> Vec<CommandSpec> {
                         })
                     })
                     .collect();
-                Ok(json!({"assets": assets}))
+                Ok(json!({"assets": assets, "soundfonts": super::soundfont::assets(e)}))
             }
         ),
         cmd!(query "engine.parity", "Parity Report", [], None, "{}", always, |_, _| Ok(crate::catalog::parity_json())),

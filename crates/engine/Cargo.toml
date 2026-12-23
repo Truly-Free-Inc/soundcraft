@@ -28,6 +28,7 @@ thiserror.workspace = true
 log.workspace = true
 craft-docpath.workspace = true
 image.workspace = true
+zip.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 winsafe = { version = "0.0.29", features = ["kernel"] }
@@ -36,7 +37,6 @@ winsafe = { version = "0.0.29", features = ["kernel"] }
 cfb.workspace = true
 craft-aaf.workspace = true
 proptest.workspace = true
-zip.workspace = true
 
 [lints]
 workspace = true

@@ -46,6 +46,9 @@ const AGENT_ONLY: &[&str] = &[
     "mix.compressor_sidechain",
     "mix.load_chain",
     "sampler.load",
+    "soundfont.import",
+    "soundfont.load",
+    "soundfont.set_preset",
 ];
 
 fn ui_source() -> String {
