@@ -7,6 +7,8 @@
 //! separation read the full-rate audio.
 
 pub mod harmony;
+pub mod lanes;
+pub mod pitchgram;
 pub mod rhythm;
 pub mod separate;
 pub mod structure;

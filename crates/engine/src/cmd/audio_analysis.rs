@@ -121,6 +121,11 @@ pub(crate) struct Rhythm {
     pub meter: rhythm::Meter,
 }
 
+/// Rhythm of `x` (mono at the analysis rate) in one go.
+pub(crate) fn rhythm_of(x: &[f32]) -> Rhythm {
+    rhythm_from(&rhythm::onsets(x))
+}
+
 pub(crate) fn rhythm_from(on: &rhythm::Onsets) -> Rhythm {
     let tempo = rhythm::tempo(on);
     let frames = tempo.as_ref().map(|t| rhythm::beats(on, t.bpm)).unwrap_or_default();
