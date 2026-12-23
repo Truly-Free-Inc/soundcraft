@@ -60,7 +60,9 @@ pub(crate) fn add_to_bundle(bundle: Vec<u8>, s: &Session) -> Result<Vec<u8>> {
     let err = |e: &dyn std::fmt::Display| EngineError::Io(format!("saving SoundFonts into the bundle: {e}"));
     let mut zip = zip::ZipWriter::new_append(std::io::Cursor::new(bundle)).map_err(|e| err(&e))?;
     for (rel, font) in fonts {
-        let opts = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored).large_file(font.bytes.len() >= u32::MAX as usize);
+        let opts = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored)
+            .large_file(font.bytes.len() >= u32::MAX as usize);
         zip.start_file(rel, opts).map_err(|e| err(&e))?;
         zip.write_all(&font.bytes).map_err(|e| err(&e))?;
     }

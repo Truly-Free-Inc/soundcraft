@@ -103,16 +103,14 @@ pub fn add(name: &str, bytes: Vec<u8>) -> Result<(u32, Arc<Font>), String> {
         return Err(format!("{name}: the SoundFont has no presets"));
     }
     let mut all = store();
-    let name = unique_name(&all, name);
-    let font = Font { name, bytes: Arc::from(bytes), font: Arc::new(font), digest: d };
     // Another thread may have added the same bytes while this one parsed.
-    if let Some(found) = find(&all, &font.bytes, d) {
+    if let Some(found) = find(&all, &bytes, d) {
         return Ok(found);
     }
     if all.len() >= MAX_FONTS {
         return Err(format!("{name}: {MAX_FONTS} SoundFonts are loaded already"));
     }
-    let font = Arc::new(font);
+    let font = Arc::new(Font { name: unique_name(&all, name), bytes: Arc::from(bytes), font: Arc::new(font), digest: d });
     all.push(Arc::clone(&font));
     Ok((u32::try_from(all.len()).unwrap_or(u32::MAX), font))
 }

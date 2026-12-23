@@ -214,12 +214,8 @@ pub(crate) fn assets(e: &Engine) -> Value {
     let list: Vec<Value> = store::all()
         .into_iter()
         .map(|(key, f)| {
-            let tracks: Vec<TrackId> = s
-                .tracks
-                .iter()
-                .filter(|t| t.instrument.as_ref().is_some_and(|i| i.plugin == PLUGIN && current(i).0 == key))
-                .map(|t| t.id)
-                .collect();
+            let tracks: Vec<TrackId> =
+                s.tracks.iter().filter(|t| t.instrument.as_ref().is_some_and(|i| i.plugin == PLUGIN && current(i).0 == key)).map(|t| t.id).collect();
             let mut v = summary(key, &f);
             v["tracks"] = json!(tracks);
             v

@@ -44,7 +44,8 @@ fn sub_chunks(mut b: &[u8]) -> Result<Chunks<'_>, String> {
     while !b.is_empty() {
         let id: [u8; 4] = b.get(0..4).and_then(|x| x.try_into().ok()).ok_or("a chunk is cut short")?;
         let size = u32_at(b, 4).ok_or("a chunk is cut short")? as usize;
-        let data = b.get(8..).and_then(|rest| rest.get(..size)).ok_or_else(|| format!("chunk {} runs past its list", String::from_utf8_lossy(&id)))?;
+        let data =
+            b.get(8..).and_then(|rest| rest.get(..size)).ok_or_else(|| format!("chunk {} runs past its list", String::from_utf8_lossy(&id)))?;
         out.push((id, data));
         b = b.get(8 + size..).unwrap_or_default();
     }

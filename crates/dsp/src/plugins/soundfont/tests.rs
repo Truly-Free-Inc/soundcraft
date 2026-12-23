@@ -53,10 +53,7 @@ fn energy_at(x: &[f32], hz: f32) -> f32 {
 fn lists_presets_by_bank_and_program() {
     let f = store::get(tiny_key()).unwrap();
     let names: Vec<(u16, u8, String)> = f.presets().into_iter().map(|p| (p.bank, p.program, p.name)).collect();
-    assert_eq!(
-        names,
-        vec![(0, 0, "Test Sine".to_string()), (0, 1, "Test Square".to_string()), (128, 0, "Test Kit".to_string())]
-    );
+    assert_eq!(names, vec![(0, 0, "Test Sine".to_string()), (0, 1, "Test Square".to_string()), (128, 0, "Test Kit".to_string())]);
     assert_eq!(f.preset_name(0, 1).as_deref(), Some("Test Square"));
     assert_eq!(f.preset_name(5, 5), None);
     assert_eq!(f.title(), "Tiny Test Font");

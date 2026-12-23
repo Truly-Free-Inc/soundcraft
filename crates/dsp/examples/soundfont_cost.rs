@@ -58,7 +58,11 @@ fn main() {
     let secs = 10;
     let dry = chord_cost(key, &chord, 0.0, secs);
     let wet = chord_cost(key, &chord, 40.0, secs);
-    println!("16-voice chord, {secs} s of audio at 48 kHz: {dry:.3} s dry ({:.1}% of one core), {wet:.3} s with reverb and chorus ({:.1}%)", dry * 100.0 / secs as f64, wet * 100.0 / secs as f64);
+    println!(
+        "16-voice chord, {secs} s of audio at 48 kHz: {dry:.3} s dry ({:.1}% of one core), {wet:.3} s with reverb and chorus ({:.1}%)",
+        dry * 100.0 / secs as f64,
+        wet * 100.0 / secs as f64
+    );
     let tiny = store::add("tiny.sf2", fixture::tiny()).expect("loads").0;
     let small = chord_cost(tiny, &chord, 40.0, secs);
     println!("same chord on the tiny font with reverb and chorus: {small:.3} s ({:.1}%)", small * 100.0 / secs as f64);

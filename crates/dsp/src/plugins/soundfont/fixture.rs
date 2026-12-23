@@ -19,7 +19,8 @@ pub fn tiny() -> Vec<u8> {
 /// A font of about `bytes` bytes: one looped sine preset whose sample fills the rest.
 pub fn sized(bytes: usize) -> Vec<u8> {
     let frames = (bytes / 2).saturating_sub(1024) / CYCLE * CYCLE;
-    let sine: Vec<i16> = (0..frames.max(CYCLE * 4)).map(|i| (12_000.0 * (std::f32::consts::TAU * (i % CYCLE) as f32 / CYCLE as f32).sin()) as i16).collect();
+    let sine: Vec<i16> =
+        (0..frames.max(CYCLE * 4)).map(|i| (12_000.0 * (std::f32::consts::TAU * (i % CYCLE) as f32 / CYCLE as f32).sin()) as i16).collect();
     build("Large Test Font", &[("Sine", &sine)], &[("Large Sine", 0, 0, 0)])
 }
 
