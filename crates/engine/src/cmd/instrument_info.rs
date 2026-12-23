@@ -32,7 +32,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Instrument Info",
             [],
             None,
-            "{track?} → {track, instrument, name, built_in, presets, note_map, sample, soundfont} — note_map lists which MIDI note plays which drum (drum_synth: 36 kick (also 35), 38 snare (40), 37 clap (39), 42 closed hat (44), 46 open hat, 41/43 floor tom, 45 low tom, 47/48 mid tom, 50 high tom, 49/57 crash, 51/59 ride); null for other instruments. sample: the sampler's source id. soundfont (the `soundfont` player only, else null): {asset, file, loaded, bank, program, preset}",
+            "{track?} → {track, instrument, name, built_in, presets, note_map, sample, soundfont} — note_map lists which MIDI note plays which drum (drum_synth: 36 kick (also 35), 38 snare (40), 37 clap (39), 42 closed hat (44), 46 open hat, 41/43 floor tom, 45 low tom, 47/48 mid tom, 50 high tom, 49/57 crash, 51/59 ride); null for other instruments. sample: the sampler's source id. soundfont (the `soundfont` player only, else null): {asset, file, loaded, bank, program, preset, silent_keys: keys left silent because their pitch would overrun a sample loop at this rate, usually none}",
             has_selection,
             info
         ),
@@ -139,7 +139,7 @@ fn info(e: &mut Engine, p: &Value) -> Result<Value> {
         "presets": built.map(preset_list).unwrap_or_default(),
         "note_map": note_map,
         "sample": ins.sample,
-        "soundfont": super::soundfont::describe(ins),
+        "soundfont": super::soundfont::describe(ins, e.session().sample_rate.hz() as f32),
     }))
 }
 

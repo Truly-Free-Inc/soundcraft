@@ -187,3 +187,17 @@ fn hostile_files_are_refused_or_play() {
         assert!(r.is_ok(), "case {i} panicked");
     }
 }
+
+#[test]
+fn keys_that_would_overrun_a_short_loop_stay_silent() {
+    let key = store::add("short.sf2", fixture::short_loop()).unwrap().0;
+    let f = store::get(key).unwrap();
+    let silent = f.silent_keys(0, 0, SR);
+    assert!(!silent.contains(&0) && silent.contains(&60) && silent.contains(&127), "{silent:?}");
+    let low = rms(&play(&mut player(key, &[]), &[(0, 120)], 0.2));
+    assert!(low > 0.01, "key 0 plays");
+    let mut p = player(key, &[]);
+    p.midi(0, [0xE0, 0x7F, 0x7F]);
+    let high = play(&mut p, &(40..128).map(|k| (k, 120)).collect::<Vec<_>>(), 0.2);
+    assert!(high.iter().all(|v| v.is_finite()), "no panic, no garbage");
+}

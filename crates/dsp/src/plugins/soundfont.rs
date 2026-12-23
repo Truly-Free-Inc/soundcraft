@@ -10,7 +10,10 @@
 pub mod check;
 #[doc(hidden)]
 pub mod fixture;
+mod limits;
 pub mod store;
+
+use std::sync::Arc;
 
 use rustysynth::{Synthesizer, SynthesizerSettings};
 
@@ -56,8 +59,13 @@ pub struct SoundFontPlayer {
     ch: usize,
     gain: Smoother,
     synth: Option<Synthesizer>,
+    font: Option<Arc<store::Font>>,
     /// The `font` key the synthesizer was built for (0: none yet).
     built: u32,
+    /// The bank and program the synthesizer plays, as the last messages set them.
+    bank: i32,
+    program: i32,
+    offline: bool,
     /// Bank, program and sends need sending to the synthesizer.
     dirty: bool,
     events: Vec<(usize, [u8; 3])>,
@@ -73,7 +81,11 @@ impl SoundFontPlayer {
             ch: 2,
             gain: Smoother::new(1.0),
             synth: None,
+            font: None,
             built: 0,
+            bank: 0,
+            program: 0,
+            offline: false,
             dirty: true,
             events: Vec::with_capacity(MAX_EVENTS),
             left: vec![0.0; SCRATCH],
@@ -91,34 +103,49 @@ impl SoundFontPlayer {
         if v.is_finite() && v >= 0.5 { v.round() as u32 } else { 0 }
     }
 
-    /// Builds the synthesizer when the font changed. Never waits: while another thread holds the
-    /// store, it tries again on the next block.
-    fn resolve(&mut self) {
+    /// Builds the synthesizer when the font changed. In realtime it never waits: while another
+    /// thread holds the store, it tries again on the next block. Returns `false` while it waits.
+    fn resolve(&mut self) -> bool {
         let key = self.key();
         if key == self.built {
-            return;
+            return true;
         }
         if key == 0 {
             self.synth = None;
+            self.font = None;
             self.built = 0;
-            return;
+            return true;
         }
-        let Some(found) = store::try_get(key) else { return };
+        let found = if self.offline {
+            store::get(key)
+        } else {
+            let Some(found) = store::try_get(key) else { return false };
+            found
+        };
         self.built = key;
-        self.synth = found.and_then(|f| {
+        self.synth = found.as_ref().and_then(|f| {
             let mut settings = SynthesizerSettings::new(self.sr.clamp(16_000.0, 192_000.0) as i32);
             settings.maximum_polyphony = MAX_VOICES;
             Synthesizer::new(&f.font, &settings).ok()
         });
+        self.font = found;
         self.dirty = true;
+        true
+    }
+
+    /// `false` for a note-on the font can't play at this rate without overrunning a sample loop.
+    fn playable(&self, key: u8) -> bool {
+        self.font.as_ref().is_none_or(|f| self.sr > f.limits.min_rate(self.bank, self.program, key))
     }
 
     /// Sends bank, program and the effect sends.
     fn apply_settings(&mut self) {
         let Some(s) = self.synth.as_mut() else { return };
         let percent_to_cc = |v: f32| (v.clamp(0.0, 100.0) * 1.27).round() as i32;
-        s.process_midi_message(0, 0xB0, 0x00, self.p.v(BANK).round() as i32);
-        s.process_midi_message(0, 0xC0, self.p.v(PROGRAM).round() as i32, 0);
+        self.bank = self.p.v(BANK).round() as i32;
+        self.program = self.p.v(PROGRAM).round() as i32;
+        s.process_midi_message(0, 0xB0, 0x00, self.bank);
+        s.process_midi_message(0, 0xC0, self.program, 0);
         s.process_midi_message(0, 0xB0, 0x5B, percent_to_cc(self.p.v(REVERB)));
         s.process_midi_message(0, 0xB0, 0x5D, percent_to_cc(self.p.v(CHORUS)));
         self.dirty = false;
@@ -186,6 +213,10 @@ impl Plugin for SoundFontPlayer {
         self.events.clear();
     }
 
+    fn set_offline(&mut self, offline: bool) {
+        self.offline = offline;
+    }
+
     fn reset(&mut self) {
         if let Some(s) = self.synth.as_mut() {
             s.reset();
@@ -201,7 +232,11 @@ impl Plugin for SoundFontPlayer {
         for b in io.iter_mut().take(ch) {
             b.iter_mut().take(frames).for_each(|x| *x = 0.0);
         }
-        self.resolve();
+        if !self.resolve() {
+            // The font isn't to hand yet: its notes start with the next block.
+            self.events.iter_mut().for_each(|e| e.0 = 0);
+            return;
+        }
         if self.dirty {
             self.apply_settings();
         }
@@ -214,6 +249,12 @@ impl Plugin for SoundFontPlayer {
             if at > pos {
                 self.render(io, pos, at);
                 pos = at;
+            }
+            match (status & 0xF0, d1) {
+                (0x90, key) if d2 > 0 && !self.playable(key) => continue,
+                (0xB0, 0x00) => self.bank = i32::from(d2),
+                (0xC0, program) => self.program = i32::from(program),
+                _ => {}
             }
             if let Some(s) = self.synth.as_mut() {
                 s.process_midi_message(0, i32::from(status & 0xF0), i32::from(d1), i32::from(d2));
@@ -236,10 +277,12 @@ impl Plugin for SoundFontPlayer {
         self.push(offset, [0x80, note.min(127), 0]);
     }
 
-    /// Controllers, program changes, channel pressure and pitch bend from the track. A program
-    /// change here lasts until `bank`, `program` or a send next changes.
+    /// Controllers, program changes and pitch bend from the track. A program change here lasts
+    /// until `bank`, `program` or a send next changes. Data entry and (N)RPN selects are not
+    /// passed on: they could widen the pitch bend range past what `limits` allows for.
     fn midi(&mut self, offset: usize, msg: [u8; 3]) {
-        if matches!(msg[0] & 0xF0, 0x80 | 0x90 | 0xB0 | 0xC0 | 0xE0) {
+        let data_entry = msg[0] & 0xF0 == 0xB0 && matches!(msg[1], 6 | 38 | 98..=101);
+        if matches!(msg[0] & 0xF0, 0x80 | 0x90 | 0xB0 | 0xC0 | 0xE0) && !data_entry {
             self.push(offset, [msg[0] & 0xF0, msg[1] & 0x7F, msg[2] & 0x7F]);
         }
     }

@@ -36,6 +36,22 @@ fn rms(x: &[f32]) -> f32 {
     (x.iter().map(|v| v * v).sum::<f32>() / x.len().max(1) as f32).sqrt()
 }
 
+/// Energy at three times 440 Hz over energy at 440 Hz (Goertzel): near 0 for a sine, about a
+/// third for a square.
+fn third_harmonic(x: &[f32]) -> f32 {
+    let at = |hz: f32| {
+        let w = std::f32::consts::TAU * hz / 48_000.0;
+        let (mut s1, mut s2) = (0.0f32, 0.0f32);
+        for v in &x[9_600..24_000] {
+            let s0 = v + 2.0 * w.cos() * s1 - s2;
+            s2 = s1;
+            s1 = s0;
+        }
+        (s1 * s1 + s2 * s2 - 2.0 * w.cos() * s1 * s2).max(0.0).sqrt()
+    };
+    at(1_320.0) / at(440.0)
+}
+
 fn pitch(x: &[f32]) -> f32 {
     yin(&x[9_600..14_400], 48_000.0, 50.0, 2_000.0, 0.15).unwrap_or(0.0)
 }
@@ -81,8 +97,8 @@ fn presets_and_set_preset() {
     assert_eq!(r["preset"], "Test Square");
     let square = render(&e);
     assert!((pitch(&square) / 440.0 - 1.0).abs() < 0.01, "same pitch");
-    let diff = sine.iter().zip(&square).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
-    assert!(diff > 0.05, "another sound: {diff}");
+    let (a, b) = (third_harmonic(&sine), third_harmonic(&square));
+    assert!(a < 0.05 && b > 0.2, "the sine, then the square: {a} {b}");
     assert!(e.execute("soundfont.set_preset", &json!({"track": t, "bank": 3, "program": 3})).is_err(), "no preset there");
     assert!(e.execute("soundfont.set_preset", &json!({"track": t, "bank": 0, "program": 200})).is_err(), "out of range");
     e.execute("soundfont.set_preset", &json!({"track": t, "bank": 128, "program": 0})).unwrap();

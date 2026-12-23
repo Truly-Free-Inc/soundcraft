@@ -26,6 +26,7 @@ pub struct Font {
     /// The original file, kept so a session that uses it can save it.
     pub bytes: Arc<[u8]>,
     pub(crate) font: Arc<SoundFont>,
+    pub(crate) limits: super::limits::Limits,
     digest: u64,
 }
 
@@ -69,6 +70,12 @@ impl Font {
         self.font.get_info().get_bank_name().trim().to_string()
     }
 
+    /// Keys the player leaves silent in the preset at `bank`/`program` at synthesizer rate
+    /// `rate`: their highest pitch would step past a sample loop (see `limits`).
+    pub fn silent_keys(&self, bank: u16, program: u8, rate: f32) -> Vec<u8> {
+        (0..128u8).filter(|k| rate <= self.limits.min_rate(i32::from(bank), i32::from(program), *k)).collect()
+    }
+
     /// Bytes of sample data the parsed font holds.
     pub fn sample_bytes(&self) -> usize {
         self.font.get_wave_data().len() * 2
@@ -110,7 +117,8 @@ pub fn add(name: &str, bytes: Vec<u8>) -> Result<(u32, Arc<Font>), String> {
     if all.len() >= MAX_FONTS {
         return Err(format!("{name}: {MAX_FONTS} SoundFonts are loaded already"));
     }
-    let font = Arc::new(Font { name: unique_name(&all, name), bytes: Arc::from(bytes), font: Arc::new(font), digest: d });
+    let limits = super::limits::Limits::new(&font);
+    let font = Arc::new(Font { name: unique_name(&all, name), bytes: Arc::from(bytes), font: Arc::new(font), limits, digest: d });
     all.push(Arc::clone(&font));
     Ok((u32::try_from(all.len()).unwrap_or(u32::MAX), font))
 }

@@ -13,7 +13,7 @@ const CYCLE: usize = 100;
 pub fn tiny() -> Vec<u8> {
     let sine: Vec<i16> = (0..CYCLE * 100).map(|i| (12_000.0 * (std::f32::consts::TAU * i as f32 / CYCLE as f32).sin()) as i16).collect();
     let square: Vec<i16> = (0..CYCLE * 100).map(|i| if i % CYCLE < CYCLE / 2 { 8_000 } else { -8_000 }).collect();
-    build("Tiny Test Font", &[("Sine", &sine), ("Square", &square)], &[("Test Sine", 0, 0, 0), ("Test Square", 0, 1, 1), ("Test Kit", 128, 0, 1)])
+    build("Tiny Test Font", &[("Sine", &sine, CYCLE * 3, 69), ("Square", &square, CYCLE * 3, 69)], &[("Test Sine", 0, 0, 0), ("Test Square", 0, 1, 1), ("Test Kit", 128, 0, 1)])
 }
 
 /// A font of about `bytes` bytes: one looped sine preset whose sample fills the rest.
@@ -21,7 +21,14 @@ pub fn sized(bytes: usize) -> Vec<u8> {
     let frames = (bytes / 2).saturating_sub(1024) / CYCLE * CYCLE;
     let sine: Vec<i16> =
         (0..frames.max(CYCLE * 4)).map(|i| (12_000.0 * (std::f32::consts::TAU * (i % CYCLE) as f32 / CYCLE as f32).sin()) as i16).collect();
-    build("Large Test Font", &[("Sine", &sine)], &[("Large Sine", 0, 0, 0)])
+    build("Large Test Font", &[("Sine", &sine, CYCLE * 3, 69)], &[("Large Sine", 0, 0, 0)])
+}
+
+/// A font whose one sample loops over its last two frames with key 0 as its root: low keys play,
+/// but a high key would step past the loop in one output sample.
+pub fn short_loop() -> Vec<u8> {
+    let data: Vec<i16> = (0..400).map(|i| if i % 2 == 0 { 6_000 } else { -6_000 }).collect();
+    build("Short Loop Font", &[("Buzz", &data, 398, 0)], &[("Short Loop", 0, 0, 0)])
 }
 
 fn name20(out: &mut Vec<u8>, name: &str) {
@@ -54,9 +61,9 @@ fn u32le(v: usize) -> [u8; 4] {
     u32::try_from(v).unwrap_or(u32::MAX).to_le_bytes()
 }
 
-/// A SoundFont 2 file: `samples` (name, mono 16-bit data, each looped from its fourth cycle to
-/// its end), one instrument per sample, and `presets` (name, bank, program, instrument index).
-fn build(title: &str, samples: &[(&str, &[i16])], presets: &[(&str, usize, usize, usize)]) -> Vec<u8> {
+/// A SoundFont 2 file: `samples` (name, mono 16-bit data, the frame its loop starts at (it ends at
+/// the end), root key), one instrument per sample, and `presets` (name, bank, program, instrument index).
+fn build(title: &str, samples: &[(&str, &[i16], usize, u8)], presets: &[(&str, usize, usize, usize)]) -> Vec<u8> {
     let mut info = Vec::new();
     chunk(&mut info, b"ifil", &[2, 0, 1, 0]);
     chunk(&mut info, b"isng", b"EMU8000\0");
@@ -70,16 +77,16 @@ fn build(title: &str, samples: &[(&str, &[i16])], presets: &[(&str, usize, usize
     // Sample data, each sample followed by the 46 zero frames the format asks for.
     let mut smpl = Vec::new();
     let mut shdr = Vec::new();
-    for (name, data) in samples {
+    for (name, data, loop_start, root) in samples {
         let start = smpl.len() / 2;
         smpl.extend(data.iter().flat_map(|s| s.to_le_bytes()));
         smpl.extend(std::iter::repeat_n(0u8, 46 * 2));
         let end = start + data.len();
         name20(&mut shdr, name);
-        for v in [start, end, start + CYCLE * 3, end, RATE as usize] {
+        for v in [start, end, start + loop_start, end, RATE as usize] {
             shdr.extend_from_slice(&u32le(v));
         }
-        shdr.extend_from_slice(&[69, 0, 0, 0, 1, 0]);
+        shdr.extend_from_slice(&[*root, 0, 0, 0, 1, 0]);
     }
     name20(&mut shdr, "EOS");
     shdr.extend_from_slice(&[0; 26]);
@@ -88,7 +95,7 @@ fn build(title: &str, samples: &[(&str, &[i16])], presets: &[(&str, usize, usize
 
     // One zone per instrument: loop continuously (generator 54), then its sample (53).
     let (mut inst, mut ibag, mut igen) = (Vec::new(), Vec::new(), Vec::new());
-    for (i, (name, _)) in samples.iter().enumerate() {
+    for (i, (name, ..)) in samples.iter().enumerate() {
         name20(&mut inst, name);
         inst.extend_from_slice(&u16le(i));
         ibag.extend(u16le(i * 2).into_iter().chain([0, 0]));

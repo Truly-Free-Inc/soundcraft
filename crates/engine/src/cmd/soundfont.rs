@@ -189,9 +189,9 @@ fn set_preset(e: &mut Engine, p: &Value) -> Result<Value> {
     Ok(json!({"track": t, "asset": key, "bank": bank, "program": program, "preset": font.preset_name(bank, program)}))
 }
 
-/// What `instrument.info` says of a `soundfont` instrument: its font and preset. `null` for other
-/// instruments.
-pub(crate) fn describe(ins: &Insert) -> Value {
+/// What `instrument.info` says of a `soundfont` instrument at session rate `rate`: its font,
+/// preset, and the keys it leaves silent there. `null` for other instruments.
+pub(crate) fn describe(ins: &Insert, rate: f32) -> Value {
     if ins.plugin != PLUGIN {
         return Value::Null;
     }
@@ -204,6 +204,7 @@ pub(crate) fn describe(ins: &Insert) -> Value {
         "bank": bank,
         "program": program,
         "preset": font.as_ref().and_then(|f| f.preset_name(bank, program)),
+        "silent_keys": font.as_ref().map(|f| f.silent_keys(bank, program, rate)),
     })
 }
 
