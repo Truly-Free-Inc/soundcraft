@@ -14,7 +14,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "List Instrument Presets",
             [],
             None,
-            "{instrument?: built-in instrument id (drum_synth, subtractive_synth, sampler) | track id or name} → [{instrument, name, presets: [{id, name}]}] — factory presets of every built-in instrument, or of one; load one with instrument.load_preset",
+            "{instrument?: built-in instrument id (drum_synth, subtractive_synth, sampler) | track id or name} → [{instrument, name, presets: [{id, name}]}] — factory presets of every built-in instrument, or of one; load one with instrument.load_preset. Dance music: subtractive_synth big_room_lead, melodic_pluck, wide_saw_stab, warm_pad, sub_bass, reese_bass, noise_riser (hold the note 4-5 s or more); drum_synth big_room_kick (note 36), edm_clap (39), edm_hats (42 closed, 46 open) — a drum preset sets the whole kit, so use one drum track per preset",
             always,
             presets
         ),
@@ -41,7 +41,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Instrument Parameters",
             [],
             None,
-            "{track?} → {track, instrument, params: [{id, name, value, default, min, max, unit, choices?, label?}]} — every parameter's effective value after clamping into min..max; unit: Db (dB), Hz, Ms (milliseconds), Percent (0..100), Semitones, Cents, Seconds, Ratio, Toggle (0|1), Choice (an index into choices; label names it), None (plain number such as a MIDI note 0..127)",
+            "{track?} → {track, instrument, params: [{id, name, value, default, min, max, unit, choices?, label?}]} — every parameter's effective value after clamping into min..max; unit: Db (dB), Hz, Ms (milliseconds), Percent (0..100), Semitones, Cents, Seconds, Ratio, Toggle (0|1), Choice (an index into choices; label names it), None (plain number such as a MIDI note 0..127). subtractive_synth unison (stacked saws): unison_voices 1..16 copies per note (1 = off), unison_detune 0..100 cents of the outermost copy (inner copies closer, the classic stacked-saw spacing), unison_spread 0..1 stereo width, unison_blend 0..1 (0 only the centre copies, 0.5 equal, 1 only the outer ones), unison_random_phase 0|1; osc waves Saw, Square, Sine, Triangle, Noise. drum_synth also has kick_punch 0..100 %, kick_drive 0..24 dB, clap_decay 50..2000 ms, clap_tone 500..4000 Hz",
             has_selection,
             params
         ),

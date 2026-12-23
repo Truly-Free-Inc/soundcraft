@@ -136,6 +136,73 @@ const HIST_BINS: usize = 1800; // -70 .. +20 LUFS
 const TP_PHASES: usize = 4;
 const TP_TAPS: usize = 12;
 
+/// Interpolation filter for true-peak estimates: windowed sinc at the original Nyquist, split
+/// into 4 phases (4x oversampling).
+fn true_peak_coefs() -> [[f32; TP_PHASES]; TP_TAPS] {
+    let mut tp_coefs = [[0.0f32; TP_PHASES]; TP_TAPS];
+    let total = TP_TAPS * TP_PHASES;
+    let center = (total as f64 - 1.0) / 2.0;
+    for i in 0..total {
+        let t = (i as f64 - center) / TP_PHASES as f64;
+        let sinc = if t.abs() < 1e-12 { 1.0 } else { (std::f64::consts::PI * t).sin() / (std::f64::consts::PI * t) };
+        let x = i as f64 / (total as f64 - 1.0);
+        let w = 0.42 - 0.5 * (2.0 * std::f64::consts::PI * x).cos() + 0.08 * (4.0 * std::f64::consts::PI * x).cos();
+        if let Some(slot) = tp_coefs.get_mut(i / TP_PHASES).and_then(|tap| tap.get_mut(i % TP_PHASES)) {
+            *slot = (sinc * w) as f32;
+        }
+    }
+    for p in 0..TP_PHASES {
+        let s: f32 = tp_coefs.iter().filter_map(|tap| tap.get(p)).sum();
+        if s.abs() > 1e-6 {
+            tp_coefs.iter_mut().filter_map(|tap| tap.get_mut(p)).for_each(|c| *c /= s);
+        }
+    }
+    tp_coefs
+}
+
+/// A running true-peak estimate of one channel (the same 4x interpolation as the loudness
+/// meter's), for limiters that must hold a true-peak ceiling.
+#[derive(Debug, Clone)]
+pub(crate) struct TruePeak {
+    coefs: [[f32; TP_PHASES]; TP_TAPS],
+    hist: [f32; 2 * TP_TAPS],
+    pos: usize,
+}
+
+impl TruePeak {
+    /// How many samples an estimate trails its input: half the interpolation filter.
+    pub(crate) const LAG: usize = TP_TAPS / 2;
+
+    pub(crate) fn new() -> Self {
+        Self { coefs: true_peak_coefs(), hist: [0.0; 2 * TP_TAPS], pos: 0 }
+    }
+
+    pub(crate) fn reset(&mut self) {
+        self.hist = [0.0; 2 * TP_TAPS];
+        self.pos = 0;
+    }
+
+    /// Takes the next sample; returns the largest magnitude between the recent samples.
+    #[inline]
+    pub(crate) fn push(&mut self, x: f32) -> f32 {
+        self.pos = (self.pos + TP_TAPS - 1) % TP_TAPS;
+        let p = self.pos;
+        for slot in [p, p + TP_TAPS] {
+            if let Some(v) = self.hist.get_mut(slot) {
+                *v = x;
+            }
+        }
+        let Some(w) = self.hist.get(p..p + TP_TAPS) else { return x.abs() };
+        let mut y = [0.0f32; TP_PHASES];
+        for (cs, s) in self.coefs.iter().zip(w) {
+            for (acc, k) in y.iter_mut().zip(cs) {
+                *acc += k * s;
+            }
+        }
+        y.iter().fold(x.abs(), |m, v| m.max(v.abs()))
+    }
+}
+
 /// ITU-R BS.1770 / EBU R128 loudness meter.
 #[derive(Debug, Clone)]
 pub struct LoudnessMeter {
@@ -197,25 +264,7 @@ impl LoudnessMeter {
         let channels = channels.clamp(1, crate::util::MAX_CHANNELS);
         let weights = if channels == 6 { vec![1.0, 1.0, 1.0, 0.0, 1.41, 1.41] } else { vec![1.0; channels] };
         let [c1, c2] = k_weighting(sr);
-        // Interpolation filter: windowed sinc at the original Nyquist, split into 4 phases.
-        let mut tp_coefs = [[0.0f32; TP_PHASES]; TP_TAPS];
-        let total = TP_TAPS * TP_PHASES;
-        let center = (total as f64 - 1.0) / 2.0;
-        for i in 0..total {
-            let t = (i as f64 - center) / TP_PHASES as f64;
-            let sinc = if t.abs() < 1e-12 { 1.0 } else { (std::f64::consts::PI * t).sin() / (std::f64::consts::PI * t) };
-            let x = i as f64 / (total as f64 - 1.0);
-            let w = 0.42 - 0.5 * (2.0 * std::f64::consts::PI * x).cos() + 0.08 * (4.0 * std::f64::consts::PI * x).cos();
-            if let Some(slot) = tp_coefs.get_mut(i / TP_PHASES).and_then(|tap| tap.get_mut(i % TP_PHASES)) {
-                *slot = (sinc * w) as f32;
-            }
-        }
-        for p in 0..TP_PHASES {
-            let s: f32 = tp_coefs.iter().filter_map(|tap| tap.get(p)).sum();
-            if s.abs() > 1e-6 {
-                tp_coefs.iter_mut().filter_map(|tap| tap.get_mut(p)).for_each(|c| *c /= s);
-            }
-        }
+        let tp_coefs = true_peak_coefs();
         Self {
             sr,
             weights,

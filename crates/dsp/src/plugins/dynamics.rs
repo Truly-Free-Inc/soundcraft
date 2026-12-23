@@ -4,6 +4,7 @@
 //! not wander. Gain computers work in the log domain with smoothed gain reduction.
 
 use crate::biquad::{Biquad, Coeffs, FilterType};
+use crate::meter::TruePeak;
 use crate::params::{Params, lin, log, param_plumbing, toggle};
 use crate::util::{DelayLine, Smoother, frames_in, ms_to_samples, sane_channels, sane_sr, time_coef};
 use crate::{Category, ParamInfo, Plugin, PluginInfo, Unit, db_to_gain, gain_to_db};
@@ -55,11 +56,16 @@ pub static COMP_INFO: PluginInfo = PluginInfo {
     audiosuite: true,
 };
 
-/// Feed-forward compressor / limiter with optional lookahead and sidechain high-pass.
+/// Feed-forward compressor / limiter with optional lookahead and sidechain high-pass. Detects on
+/// its own input, or on a key signal from another track ([`Plugin::sidechain`]).
 pub struct Compressor {
     p: Params,
     sr: f32,
     sc: Vec<Biquad>,
+    /// The key signal for the next block (mono), and how many of its frames are valid.
+    key: Vec<f32>,
+    key_frames: usize,
+    key_hpf: Biquad,
     delay: Vec<DelayLine>,
     gr: f32,
     att: f32,
@@ -82,6 +88,9 @@ impl Compressor {
             p: Params::new(&COMP_PARAMS),
             sr: 48_000.0,
             sc: Vec::new(),
+            key: Vec::new(),
+            key_frames: 0,
+            key_hpf: Biquad::default(),
             delay: Vec::new(),
             gr: 0.0,
             att: 0.0,
@@ -106,7 +115,7 @@ impl Compressor {
         self.makeup.set(db_to_gain(self.p.v(5)));
         self.mix.set(self.p.v(10) / 100.0);
         let f = self.p.v(7);
-        for b in &mut self.sc {
+        for b in self.sc.iter_mut().chain(std::iter::once(&mut self.key_hpf)) {
             b.set(FilterType::HighPass, f, std::f32::consts::FRAC_1_SQRT_2, 0.0, sr);
         }
         let max = self.delay.first().map(|d| d.max_delay() as usize).unwrap_or(0);
@@ -129,10 +138,12 @@ impl Compressor {
 impl Plugin for Compressor {
     param_plumbing!(COMP_INFO);
 
-    fn prepare(&mut self, sample_rate: f32, _max_block: usize, channels: usize) {
+    fn prepare(&mut self, sample_rate: f32, max_block: usize, channels: usize) {
         self.sr = sane_sr(sample_rate);
         let ch = sane_channels(channels);
         self.sc = vec![Biquad::default(); ch];
+        self.key = vec![0.0; max_block.clamp(1, 1 << 16)];
+        self.key_frames = 0;
         let max = ms_to_samples(10.0, self.sr).ceil() as usize + 2;
         self.delay = (0..ch)
             .map(|_| {
@@ -149,6 +160,8 @@ impl Plugin for Compressor {
 
     fn reset(&mut self) {
         self.sc.iter_mut().for_each(Biquad::reset);
+        self.key_hpf.reset();
+        self.key_frames = 0;
         self.delay.iter_mut().for_each(DelayLine::clear);
         self.gr = 0.0;
         self.gr_meter = 0.0;
@@ -161,10 +174,19 @@ impl Plugin for Compressor {
         let frames = frames_in(io, frames, ch);
         let hpf = self.p.on(6);
         let la = self.lookahead;
+        let keyed = self.key_frames >= frames;
+        self.key_frames = 0;
         let mut max_gr = 0.0f32;
         for n in 0..frames {
             let mut level = 0.0f32;
-            for c in 0..ch {
+            if keyed {
+                let x = self.key.get(n).copied().unwrap_or(0.0);
+                let s = if hpf { self.key_hpf.process_sample(x) } else { x };
+                if s.is_finite() {
+                    level = s.abs();
+                }
+            }
+            for c in (0..ch).filter(|_| !keyed) {
                 let x = io.get(c).and_then(|b| b.get(n)).copied().unwrap_or(0.0);
                 let s = match self.sc.get_mut(c) {
                     Some(f) if hpf => f.process_sample(x),
@@ -195,6 +217,21 @@ impl Plugin for Compressor {
 
     fn gain_reduction_db(&self) -> f32 {
         self.gr_meter
+    }
+
+    fn sidechain(&mut self, key: &[Vec<f32>], frames: usize) -> bool {
+        let n = frames.min(self.key.len());
+        let chans = key.iter().filter(|c| c.len() >= n).count();
+        if chans == 0 {
+            return true;
+        }
+        // The key's channels summed to mono (their mean), so a centred key reads at its level.
+        let scale = 1.0 / chans as f32;
+        for (i, k) in self.key.iter_mut().take(n).enumerate() {
+            *k = key.iter().filter(|c| c.len() >= n).filter_map(|c| c.get(i)).sum::<f32>() * scale;
+        }
+        self.key_frames = n;
+        true
     }
 }
 
@@ -476,10 +513,11 @@ impl Plugin for DeEsser {
 
 // ---------------------------------------------------------------------------------------------
 
-static MAX_PARAMS: [ParamInfo; 3] = [
+static MAX_PARAMS: [ParamInfo; 4] = [
     lin("threshold", "Threshold", -30.0, 0.0, 0.0, Unit::Db),
     lin("ceiling", "Ceiling", -30.0, 0.0, -0.3, Unit::Db),
     log("release", "Release", 1.0, 1000.0, 50.0, Unit::Ms),
+    toggle("true_peak", "True Peak", false),
 ];
 
 pub static MAX_INFO: PluginInfo = PluginInfo {
@@ -496,11 +534,13 @@ const MAX_LOOKAHEAD_MS: f32 = 1.5;
 
 /// Lookahead brickwall limiter: the input is driven by `-threshold` dB and never exceeds the
 /// ceiling. Gain is a min-hold over the lookahead window followed by an equal-length moving
-/// average, which ramps the gain down before each peak reaches the output.
+/// average, which ramps the gain down before each peak reaches the output. In true-peak mode it
+/// detects on 4x-interpolated peaks, so the peaks between samples stay under the ceiling too.
 pub struct Maximizer {
     p: Params,
     sr: f32,
     la: usize,
+    tp: Vec<TruePeak>,
     delay: Vec<DelayLine>,
     win: Vec<(u64, f32)>,
     win_head: usize,
@@ -528,6 +568,7 @@ impl Maximizer {
             p: Params::new(&MAX_PARAMS),
             sr: 48_000.0,
             la: 1,
+            tp: Vec::new(),
             delay: Vec::new(),
             win: vec![(0, 1.0)],
             win_head: 0,
@@ -598,10 +639,11 @@ impl Plugin for Maximizer {
         self.delay = (0..sane_channels(channels))
             .map(|_| {
                 let mut d = DelayLine::default();
-                d.allocate(self.la + 2);
+                d.allocate(self.la + TruePeak::LAG + 2);
                 d
             })
             .collect();
+        self.tp = vec![TruePeak::new(); sane_channels(channels)];
         self.win = vec![(0, 1.0); self.la];
         self.smooth = vec![1.0; self.la];
         self.drive.set_time(20.0, self.sr);
@@ -612,6 +654,7 @@ impl Plugin for Maximizer {
 
     fn reset(&mut self) {
         self.delay.iter_mut().for_each(DelayLine::clear);
+        self.tp.iter_mut().for_each(TruePeak::reset);
         self.win_head = 0;
         self.win_len = 0;
         self.clock = 0;
@@ -628,6 +671,9 @@ impl Plugin for Maximizer {
         let ch = self.delay.len().min(io.len());
         let frames = frames_in(io, frames, ch);
         let la = self.la.max(1);
+        let true_peak = self.p.on(3);
+        // An interpolated peak is known `LAG` samples late: the audio waits that much longer.
+        let out_tap = if true_peak { la + TruePeak::LAG } else { la };
         let mut min_gain = 1.0f32;
         for n in 0..frames {
             let drive = self.drive.next();
@@ -637,7 +683,11 @@ impl Plugin for Maximizer {
                 let (Some(buf), Some(d)) = (io.get(c), self.delay.get_mut(c)) else { continue };
                 let x = buf.get(n).copied().filter(|v| v.is_finite()).unwrap_or(0.0) * drive;
                 d.push(x);
-                peak = peak.max(x.abs());
+                let p = match self.tp.get_mut(c) {
+                    Some(tp) if true_peak => tp.push(x),
+                    _ => x.abs(),
+                };
+                peak = peak.max(p);
             }
             let req = if peak > ceil { ceil / peak } else { 1.0 };
             let hold = self.window_min(req, la);
@@ -656,7 +706,7 @@ impl Plugin for Maximizer {
             for c in 0..ch {
                 let (Some(buf), Some(d)) = (io.get_mut(c), self.delay.get(c)) else { continue };
                 if let Some(x) = buf.get_mut(n) {
-                    *x = (d.tap(la) * g).clamp(-ceil, ceil);
+                    *x = (d.tap(out_tap) * g).clamp(-ceil, ceil);
                 }
             }
         }
@@ -664,7 +714,7 @@ impl Plugin for Maximizer {
     }
 
     fn latency(&self) -> usize {
-        self.la - 1
+        self.la - 1 + if self.p.on(3) { TruePeak::LAG } else { 0 }
     }
 
     fn gain_reduction_db(&self) -> f32 {

@@ -40,6 +40,7 @@ mod preview;
 mod query;
 pub(crate) mod sampler;
 mod setup_more;
+mod sound_design;
 mod strip_silence;
 mod surround;
 mod tab;
@@ -174,6 +175,7 @@ pub fn command_specs() -> &'static [CommandSpec] {
         v.extend(instrument::specs());
         v.extend(sampler::specs());
         v.extend(instrument_info::specs());
+        v.extend(sound_design::specs());
         v.extend(preview::specs());
         v.extend(library::specs());
         v.extend(audio_analysis::specs());

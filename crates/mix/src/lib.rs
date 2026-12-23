@@ -71,6 +71,7 @@ mod offline;
 mod pan;
 mod routing;
 mod send_automation;
+mod sidechain;
 mod strip;
 mod threads;
 
@@ -165,6 +166,10 @@ pub struct MixEngine {
     retired: Vec<Box<dyn Plugin>>,
     /// Ownership workspace reused for parallel strip processing.
     work: Vec<(usize, Strip)>,
+    /// The strips keyed from other tracks, processed after the rest (see `sidechain`).
+    keyed: Vec<(usize, Strip)>,
+    /// This block's sidechain keys.
+    keys: sidechain::KeyStore,
 }
 
 impl MixEngine {
@@ -199,6 +204,8 @@ impl MixEngine {
             adopt: HashMap::new(),
             retired: Vec::new(),
             work: Vec::new(),
+            keyed: Vec::new(),
+            keys: Vec::new(),
         }
     }
 
@@ -320,6 +327,10 @@ impl MixEngine {
             if strip.buf.len() != ch || strip.buf.first().map_or(0, Vec::len) != mb {
                 strip.buf = vec![vec![0.0; mb]; ch];
             }
+            strip.key.resize_with(ch, Vec::new);
+            for k in &mut strip.key {
+                k.reserve(mb.saturating_sub(k.len()));
+            }
             while strip.plugins.len() > t.mixer.inserts.len() {
                 let p = strip.plugins.pop().flatten();
                 cx.retire(p);
@@ -405,22 +416,65 @@ impl MixEngine {
             }
         }
         let busses = std::mem::take(&mut self.busses);
+        let sidechains = sidechain::any(s);
+        let mut keyed = std::mem::take(&mut self.keyed);
+        let mut keys = std::mem::take(&mut self.keys);
+        keyed.clear();
+        keys.clear();
+        if sidechains {
+            let mut j = 0;
+            while j < work.len() {
+                if work.get(j).and_then(|(i, _)| s.tracks.get(*i)).is_some_and(sidechain::keyed) {
+                    keyed.push(work.swap_remove(j));
+                } else {
+                    j += 1;
+                }
+            }
+        }
         let live_in = self.live_input();
+        let first = sidechain::Keys::new(sidechains, &[]);
         run_strips(&mut work, |(i, st)| {
             if let Some(t) = s.tracks.get(*i) {
-                process_strip(s, t, st, &busses, &live_in, blk);
+                process_strip(s, t, st, &busses, &live_in, blk, &first);
             }
         });
+        if sidechains {
+            for (i, st) in work.iter_mut() {
+                if let Some(t) = s.tracks.get(*i) {
+                    sidechain::store(&mut keys, t.id, st);
+                }
+            }
+            let then = sidechain::Keys::new(true, &keys);
+            run_strips(&mut keyed, |(i, st)| {
+                if let Some(t) = s.tracks.get(*i) {
+                    process_strip(s, t, st, &busses, &live_in, blk, &then);
+                }
+            });
+            for (i, st) in keyed.iter_mut() {
+                if let Some(t) = s.tracks.get(*i) {
+                    sidechain::store(&mut keys, t.id, st);
+                }
+            }
+            work.append(&mut keyed);
+        }
+        self.keyed = keyed;
+        self.keys = keys;
         self.busses = busses;
         // Delay compensation: align every strip to the slowest. Direct-to-main outputs also wait
         // for the slowest aux return. Aux latency has to be read before those outputs are routed,
         // or the first block (and a one-block bounce probe) still sees zero.
         self.compensate_delay(s, &mut work, blk);
         self.work = work;
-        self.render_auxes(s, &order, blk);
+        self.render_auxes(s, &order, blk, sidechains);
         self.order = order;
         self.render_masters(s, blk);
         self.write_output(s, blk, out);
+        // The keys go back to their strips, whose buffers they are.
+        for (id, key) in self.keys.drain(..) {
+            if let Some(st) = self.strips.get_mut(&id) {
+                st.key = key;
+            }
+        }
     }
 
     /// The live audio and MIDI input of the block.
@@ -536,7 +590,7 @@ impl MixEngine {
     }
 
     /// Phase 2: auxes in dependency order (they read busses).
-    fn render_auxes(&mut self, s: &Session, order: &[usize], blk: Block) {
+    fn render_auxes(&mut self, s: &Session, order: &[usize], blk: Block, sidechains: bool) {
         let Block { pos, frames, .. } = blk;
         let pdc = s.edit.delay_compensation;
         let lmax_a = self.aux_latency;
@@ -546,13 +600,16 @@ impl MixEngine {
                 st.scratch.resize(self.max_block, 0.0);
             }
             let live_in = self.live_input();
-            process_strip(s, t, &mut st, &self.busses, &live_in, blk);
+            process_strip(s, t, &mut st, &self.busses, &live_in, blk, &sidechain::Keys::new(sidechains, &self.keys));
             let ch = st.buf.len();
             st.align.set(if pdc { lmax_a.saturating_sub(st.latency) } else { 0 }, ch);
             st.align.process(&mut st.buf, frames);
             st.send_post_age = st.send_post_age.delayed(st.align.len);
             st.out_extra.set(0, ch);
             self.route_strip(t, &mut st, pos, frames);
+            if sidechains {
+                sidechain::store(&mut self.keys, t.id, &mut st);
+            }
             self.strips.insert(t.id, st);
         }
     }
@@ -577,6 +634,7 @@ impl MixEngine {
                     {
                         apply_params(slot, ins, t, i, pos);
                         slot.plugin.set_transport(&transport);
+                        sidechain::feed(slot, ins, t, &sidechain::Keys::new(false, &self.keys), frames);
                         slot.plugin.process(&mut strip.buf, frames);
                         if contain_failure(slot, &mut strip.buf, frames) {
                             strip.failures.record(i);

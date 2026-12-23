@@ -222,6 +222,12 @@ pub trait Plugin: Send {
     }
     /// The transport for the next block, given before `process`.
     fn set_transport(&mut self, _transport: &Transport) {}
+    /// Plugins with a key input (the Compressor): the key signal for the next `process` call,
+    /// planar like `io` and at least `frames` long. The plugin detects on it instead of its own
+    /// input for that one call. `false` when the plugin has no key input. Does not allocate.
+    fn sidechain(&mut self, _key: &[Vec<f32>], _frames: usize) -> bool {
+        false
+    }
     /// Instruments: note events at sample offsets within the next block.
     fn note_on(&mut self, _offset: usize, _note: u8, _velocity: u8) {}
     fn note_off(&mut self, _offset: usize, _note: u8) {}
@@ -364,6 +370,11 @@ pub fn plugin_info(id: &str) -> Option<&'static PluginInfo> {
 pub fn is_generator(id: &str) -> bool {
     id == "signal_generator"
 }
+
+/// Insert parameter naming the track whose audio keys a Compressor: the track id, 0 for none
+/// (the compressor then detects on its own input). It is stored with the insert's parameters but
+/// is not one of the plugin's: hosts read it to route the key ([`Plugin::sidechain`]).
+pub const SIDECHAIN_SOURCE: &str = "sc_source";
 
 /// Silence floor used by the dB helpers.
 pub const MIN_DB: f32 = -144.0;

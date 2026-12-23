@@ -11,7 +11,7 @@ use crate::params::{Params, lin, log, param_plumbing};
 use crate::util::{Rng, Smoother, frames_in, ms_to_samples, sane_channels, sane_sr};
 use crate::{Category, ParamInfo, Plugin, PluginInfo, Unit, db_to_gain};
 
-static DRUM_PARAMS: [ParamInfo; 11] = [
+static DRUM_PARAMS: [ParamInfo; 15] = [
     lin("level", "Level", -48.0, 6.0, -6.0, Unit::Db),
     lin("kick_tune", "Kick Tune", -12.0, 12.0, 0.0, Unit::Semitones),
     log("kick_decay", "Kick Decay", 50.0, 2000.0, 450.0, Unit::Ms),
@@ -23,6 +23,10 @@ static DRUM_PARAMS: [ParamInfo; 11] = [
     lin("tom_tune", "Tom Tune", -12.0, 12.0, 0.0, Unit::Semitones),
     log("tom_decay", "Tom Decay", 50.0, 2000.0, 500.0, Unit::Ms),
     log("cymbal_decay", "Cymbal Decay", 200.0, 6000.0, 2000.0, Unit::Ms),
+    lin("kick_punch", "Kick Punch", 0.0, 100.0, 50.0, Unit::Percent),
+    lin("kick_drive", "Kick Drive", 0.0, 24.0, 0.0, Unit::Db),
+    log("clap_decay", "Clap Decay", 50.0, 2000.0, 250.0, Unit::Ms),
+    log("clap_tone", "Clap Tone", 500.0, 4000.0, 1150.0, Unit::Hz),
 ];
 
 pub static DRUM_INFO: PluginInfo = PluginInfo {
@@ -107,6 +111,8 @@ struct DrumVoice {
     f_start: f32,
     f_end: f32,
     phase: f32,
+    /// Kick saturation gain (0 = clean).
+    drive: f32,
     metal: [f32; 6],
     filt: Biquad,
     filt2: Biquad,
@@ -129,6 +135,7 @@ impl DrumVoice {
             f_start: 0.0,
             f_end: 0.0,
             phase: 0.0,
+            drive: 0.0,
             metal: [0.0; 6],
             filt: Biquad::default(),
             filt2: Biquad::default(),
@@ -167,7 +174,11 @@ fn voice_sample(v: &mut DrumVoice, kind: Kind, sr: f32, clap_gap: usize) -> f32 
             let f = v.f_end + (v.f_start - v.f_end) * v.pitch_env;
             v.phase += f / sr;
             v.phase -= v.phase.floor();
-            let tone = (v.phase * TAU).sin() * v.amp;
+            let mut tone = (v.phase * TAU).sin() * v.amp;
+            if v.drive > 0.0 {
+                // Normalized so a full-scale tone stays at full scale: drive thickens the tail.
+                tone = (tone * v.drive).tanh() / v.drive.tanh();
+            }
             let click = v.filt.process_sample(v.rng.bipolar()) * v.noise_amp;
             v.amp *= v.amp_coef;
             v.noise_amp *= v.noise_coef;
@@ -258,6 +269,7 @@ impl DrumSynth {
         let semis = |st: f32| 2f32.powf(st / 12.0);
         let (kick_tune, kick_decay, snare_tune, snappy, snare_decay) = (semis(v(1)), v(2), semis(v(3)), v(4) / 100.0, v(5));
         let (hat, open, tom_tune, tom_decay, cym) = (v(6), v(7), semis(v(8)), v(9), v(10));
+        let (punch, drive, clap_decay, clap_tone) = (2f32.powf((v(11) - 50.0) / 50.0), v(12), v(13), v(14));
         let counter = self.counter;
         let Some(dv) = self.voices.get_mut(idx) else { return };
         let seed = dv.rng.next_u32();
@@ -269,7 +281,9 @@ impl DrumSynth {
         dv.pitch_env = 1.0;
         match kind {
             Kind::Kick => {
-                dv.f_start = 170.0 * kick_tune;
+                dv.f_start = 170.0 * kick_tune * punch;
+                // Gain above unity into the shaper, so 0 dB is clean and the level stays continuous.
+                dv.drive = (db_to_gain(drive) - 1.0).max(0.0);
                 dv.f_end = 48.0 * kick_tune;
                 dv.pitch_coef = decay60(120.0, sr);
                 dv.amp_coef = decay60(kick_decay, sr);
@@ -290,9 +304,9 @@ impl DrumSynth {
             Kind::Clap => {
                 dv.amp = 0.0;
                 dv.noise_amp = 1.0;
-                dv.noise_coef = decay60(250.0, sr);
+                dv.noise_coef = decay60(clap_decay, sr);
                 dv.amp_coef = decay60(25.0, sr);
-                dv.filt = Biquad::design(FilterType::BandPass, 1150.0, 1.6, 0.0, sr);
+                dv.filt = Biquad::design(FilterType::BandPass, clap_tone, 1.6, 0.0, sr);
             }
             Kind::ClosedHat | Kind::OpenHat | Kind::Crash | Kind::Ride => {
                 let (ms, hp, noise) = match kind {
@@ -398,7 +412,7 @@ impl Plugin for DrumSynth {
     }
 
     fn tail_samples(&self) -> usize {
-        ms_to_samples(self.p.v(10).max(self.p.v(2)), self.sr) as usize
+        ms_to_samples(self.p.v(10).max(self.p.v(2)).max(self.p.v(13)), self.sr) as usize
     }
 
     fn note_on(&mut self, offset: usize, note: u8, velocity: u8) {
