@@ -35,6 +35,7 @@ mod preview;
 mod query;
 pub(crate) mod sampler;
 mod setup_more;
+pub(crate) mod soundfont;
 mod strip_silence;
 mod surround;
 mod tab;
@@ -69,6 +70,7 @@ mod panic_probe {
 }
 
 pub use file::bounce_job;
+pub use soundfont::import_bytes as import_soundfont;
 
 pub(crate) use edit::remember_selection;
 pub use strip_silence::strip_silence_scan;
@@ -168,6 +170,7 @@ pub fn command_specs() -> &'static [CommandSpec] {
         v.extend(plugin_state::specs());
         v.extend(instrument::specs());
         v.extend(sampler::specs());
+        v.extend(soundfont::specs());
         v.extend(instrument_info::specs());
         v.extend(preview::specs());
         v.extend(audio_analysis::specs());

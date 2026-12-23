@@ -89,19 +89,24 @@ enum Purpose {
     Session,
     Audio,
     Midi,
+    SoundFont,
 }
 
 const SESSION_EXTS: &[&str] = &[io::BUNDLE_EXTENSION, soundcraft_model::SESSION_EXTENSION];
 const MIDI_EXTS: &[&str] = &["mid", "midi", "smf"];
+const SOUNDFONT_EXTS: &[&str] = &["sf2"];
 
 impl Purpose {
-    /// A dropped file goes where its extension says: sessions open, MIDI and audio import.
+    /// A dropped file goes where its extension says: sessions open, MIDI and audio import, SoundFonts
+    /// become assets for `soundfont.load`.
     fn of(name: &str) -> Self {
         let ext = name.rsplit_once('.').map(|(_, x)| x.to_ascii_lowercase()).unwrap_or_default();
         if SESSION_EXTS.contains(&ext.as_str()) {
             Self::Session
         } else if MIDI_EXTS.contains(&ext.as_str()) {
             Self::Midi
+        } else if SOUNDFONT_EXTS.contains(&ext.as_str()) {
+            Self::SoundFont
         } else {
             Self::Audio
         }
@@ -122,6 +127,7 @@ impl Purpose {
             Self::Session => (localization::text("SoundCraft Session").to_owned(), SESSION_EXTS.to_vec()),
             Self::Audio => (localization::text("Audio").to_owned(), craft_audio::DECODE_EXTENSIONS.to_vec()),
             Self::Midi => (localization::text("MIDI").to_owned(), MIDI_EXTS.to_vec()),
+            Self::SoundFont => (localization::text("SoundFont").to_owned(), SOUNDFONT_EXTS.to_vec()),
         }
     }
 }
@@ -218,6 +224,8 @@ impl WebShell {
                     localized_format!("Imported {name}", name = name)
                 })
             }
+            // Not an edit: the font becomes an asset, and soundfont.load gives it to a track.
+            Purpose::SoundFont => soundcraft_engine::cmd::import_soundfont(&name, bytes).map(|_| localized_format!("Imported {name}", name = name)),
         };
         self.app.ui.status = result.unwrap_or_else(|err| {
             if from_host {

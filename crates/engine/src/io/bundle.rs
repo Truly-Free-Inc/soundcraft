@@ -40,6 +40,7 @@ pub(super) fn save_session_bundle(e: &mut Engine, path: &str) -> Result<usize> {
         s.name = stem;
     }
     let (bytes, fresh) = session_bundle(&s)?;
+    let bytes = crate::cmd::soundfont::add_to_bundle(bytes, &fresh)?;
     let file = format!("{}.{BUNDLE_EXTENSION}", sanitize_name(&fresh.name));
     write_file(&file, &bytes)?;
     let written = fresh.sources.iter().filter(|x| fresh.pool.get(x.id).is_some()).count();
@@ -87,6 +88,7 @@ pub fn open_session_bytes(e: &mut Engine, name: &str, bytes: &[u8]) -> Result<Ve
         }
         decoded.insert(src.path.clone(), audio);
     }
+    crate::cmd::soundfont::relink(&mut s, |rel| files.remove(rel), &mut missing);
     // Movies are referenced by path, never copied into a session: none can be found here.
     missing.extend(s.videos.iter().map(|v| v.path.clone()));
     let stem = Path::new(name).file_stem().and_then(OsStr::to_str).filter(|x| !x.is_empty()).unwrap_or("Untitled").to_string();

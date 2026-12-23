@@ -811,6 +811,7 @@ fn write_session(session: &Session, path: &str, overwrite: bool) -> Result<(Sess
         back_up(&p);
     }
     replace_file(&tmp, &p, text.as_bytes())?;
+    crate::cmd::soundfont::write_beside(&s, &dir)?;
     Ok((s, written, p))
 }
 
