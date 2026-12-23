@@ -33,6 +33,9 @@ const KNOWN_UNREACHED: &[&str] = &[
     "transport.pause",
     "transport.status",
     "video.offset",
+    "wavetable.capture",
+    "wavetable.from_harmonics",
+    "wavetable.set",
 ];
 
 fn ui_source() -> String {

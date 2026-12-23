@@ -407,12 +407,13 @@ mod trait_default_tests {
     }
 
     #[test]
-    fn only_the_sampler_takes_samples() {
+    fn only_sample_playing_instruments_take_samples() {
         for info in plugins() {
             let mut p = create(info.id).unwrap();
             let s: Arc<dyn SampleSource> = Arc::new(SampleBuffer { sample_rate: 48_000.0, channels: vec![vec![0.0; 16]] });
-            assert_eq!(p.set_sample(Some(s)), info.id == "sampler", "{}", info.id);
-            assert_eq!(p.set_sample(None), info.id == "sampler", "{}", info.id);
+            let plays = matches!(info.id, "sampler" | "wavetable_synth");
+            assert_eq!(p.set_sample(Some(s)), plays, "{}", info.id);
+            assert_eq!(p.set_sample(None), plays, "{}", info.id);
         }
     }
 

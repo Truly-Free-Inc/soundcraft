@@ -1,6 +1,8 @@
 //! Factory presets for the built-in instruments: named parameter settings. A preset lists only
 //! the parameters it changes; loading one sets every other parameter to its default.
 
+mod wavetable;
+
 /// One factory preset of a built-in plugin.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize)]
 pub struct Preset {
@@ -201,6 +203,7 @@ pub fn factory_presets(plugin: &str) -> &'static [Preset] {
         "subtractive_synth" => &SYNTH,
         "drum_synth" => &DRUMS,
         "sampler" => &SAMPLER,
+        "wavetable_synth" => &wavetable::WAVETABLE,
         _ => &[],
     }
 }

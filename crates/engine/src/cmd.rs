@@ -45,6 +45,7 @@ mod video;
 mod view;
 mod view_more;
 mod vst3;
+mod wavetable;
 mod zoom_toggle;
 
 #[cfg(test)]
@@ -169,6 +170,7 @@ pub fn command_specs() -> &'static [CommandSpec] {
         v.extend(instrument::specs());
         v.extend(sampler::specs());
         v.extend(instrument_info::specs());
+        v.extend(wavetable::specs());
         v.extend(preview::specs());
         v.extend(audio_analysis::specs());
         v.extend(audio_transcribe::specs());
