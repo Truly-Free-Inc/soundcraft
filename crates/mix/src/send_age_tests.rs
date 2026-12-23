@@ -5,6 +5,7 @@ use craft_audio::AudioBuffer;
 use soundcraft_dsp::Plugin;
 
 use super::send_automation::SignalAge;
+use super::sidechain::Keys;
 use super::strip::{Block, BusBuf, LiveInput, MAX_LATENCY, PluginSlot, Strip, process_strip};
 use super::*;
 
@@ -92,7 +93,7 @@ fn processed_insert_age_is_uncapped_while_pdc_stays_capped_and_overflow_falls_ba
     let busses = HashMap::new();
     let live = LiveInput { input: &[], midi: &[], ports: None, midi_lost: 0, monitor_only: false, recording: false };
     let blk = Block { pos: 0, frames: 16, any_solo: false };
-    process_strip(&source, source.track(audio).unwrap(), &mut strip, &busses, &live, blk);
+    process_strip(&source, source.track(audio).unwrap(), &mut strip, &busses, &live, blk, &Keys::NONE);
     let declared_sum = 2 * MAX_LATENCY as u64 + 14;
     assert_eq!(strip.latency, MAX_LATENCY, "the existing PDC cap remains unchanged");
     assert_eq!(strip.send_pre_age, SignalAge::Known(declared_sum));
@@ -111,7 +112,7 @@ fn processed_insert_age_is_uncapped_while_pdc_stays_capped_and_overflow_falls_ba
     let mut aux_strip = Strip::new();
     aux_strip.buf = vec![vec![0.0; 16]];
     aux_strip.plugins = vec![Some(slot(1))];
-    process_strip(&source, source.track(aux).unwrap(), &mut aux_strip, &busses, &live, blk);
+    process_strip(&source, source.track(aux).unwrap(), &mut aux_strip, &busses, &live, blk, &Keys::NONE);
     assert_eq!(aux_strip.latency, 1);
     assert_eq!(aux_strip.send_pre_age, SignalAge::Mixed);
     assert_eq!(aux_strip.send_post_age, SignalAge::Mixed);
