@@ -186,7 +186,7 @@ impl View {
 
 fn view(e: &mut Engine, p: &Value) -> Result<Value> {
     let id = "audio.view";
-    let kind = str_param(p, "kind").ok_or_else(|| bad(id, "`kind` required: pianoroll, spectrogram, chroma or onsets"))?;
+    let kind = str_param(p, "kind").ok_or_else(|| bad(id, "`kind` required: pianoroll, spectrogram, chroma or onsets."))?;
     if !matches!(kind, "pianoroll" | "spectrogram" | "chroma" | "onsets") {
         return Err(bad(id, format!("`kind` `{kind}`: use pianoroll, spectrogram, chroma or onsets")));
     }

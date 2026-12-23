@@ -78,6 +78,7 @@ SoundCraft renders with wgpu. It uses **WebGPU** when the browser has it and fal
 | *(none)* | WebGPU if available, otherwise WebGL2 |
 | `?webgl` | Force the WebGL2 backend (useful when a WebGPU driver misbehaves) |
 | `?empty` | Start with an empty session instead of the synthesised demo session |
+| `?hub=<origin>` | Set by The Hub's Studio; also starts with an empty session |
 
 For example: `<iframe src="https://example.com/soundcraft/?webgl" ...>`.
 

@@ -121,8 +121,19 @@ try {
   const afterBurst = await call('uiInspect')
   assert(afterBurst.ok, `a call after the burst is accepted again: ${JSON.stringify(afterBurst).slice(0, 200)}`)
 
+  // Standalone the app opens the demo session; opened by The Hub's Studio (`?hub=<origin>`) it starts empty.
+  const standalone = await call('request', 'session.inspect', {})
+  assert(standalone.ok && standalone.value.tracks.length > 1, `a standalone start has the demo's tracks: ${JSON.stringify(standalone).slice(0, 200)}`)
+  const hubPage = await page.context().newPage()
+  hubPage.on('pageerror', (e) => errors.push(e.message))
+  await hubPage.goto(`${origin}/?webgl&hub=${encodeURIComponent(origin)}`)
+  await hubPage.waitForFunction(() => window.soundcraft && typeof window.soundcraft.request === 'function', null, { timeout: 180_000 })
+  const hubSession = await hubPage.evaluate(() => window.soundcraft.request('session.inspect', {}))
+  assert.equal(hubSession.tracks.length, 0, `a Hub start has no tracks: ${JSON.stringify(hubSession).slice(0, 200)}`)
+  await hubPage.close()
+
   assert.deepEqual(errors, [], 'no uncaught page errors')
-  console.log('PASS window.soundcraft: all six functions, the failure paths and concurrent calls work against the real app')
+  console.log('PASS window.soundcraft: all six functions, the failure paths and concurrent calls work against the real app; a Hub start is empty')
 } finally {
   await browser.close()
   server.close()

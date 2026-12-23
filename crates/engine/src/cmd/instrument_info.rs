@@ -57,7 +57,7 @@ fn built_in(e: &Engine, cmd: &str, p: &Value) -> Result<(TrackId, &'static Plugi
         return Err(bad(cmd, super::not_instrument_track(t, &tr.name, tr.kind, "subtractive_synth")));
     }
     let plugin =
-        tr.instrument.as_ref().map(|i| i.plugin.as_str()).ok_or_else(|| bad(cmd, "the track has no instrument: set one with mix.instrument"))?;
+        tr.instrument.as_ref().map(|i| i.plugin.as_str()).ok_or_else(|| bad(cmd, "the track has no instrument: set one with mix.instrument."))?;
     let info = soundcraft_dsp::plugin_info(plugin)
         .ok_or_else(|| bad(cmd, format!("`{plugin}` is a hosted instrument: its parameters and presets live in the plugin")))?;
     Ok((t, info))
@@ -140,7 +140,7 @@ pub(crate) fn no_preset(plugin: &str, wanted: &str) -> String {
 
 fn load_preset(e: &mut Engine, p: &Value) -> Result<Value> {
     let cmd = "instrument.load_preset";
-    let wanted = str_param(p, "preset").ok_or_else(|| bad(cmd, "`preset` required: an id from instrument.presets"))?;
+    let wanted = str_param(p, "preset").ok_or_else(|| bad(cmd, "`preset` required: an id from instrument.presets."))?;
     let (t, info) = built_in(e, cmd, p)?;
     let preset = factory_presets(info.id).iter().find(|x| x.id == wanted).ok_or_else(|| bad(cmd, no_preset(info.id, wanted)))?;
     let ins = e.session_mut().track_mut(t).and_then(|tr| tr.instrument.as_mut()).ok_or_else(|| bad(cmd, "the track has no instrument"))?;

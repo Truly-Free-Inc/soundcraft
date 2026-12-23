@@ -279,7 +279,7 @@ pub fn track_param(e: &Engine, cmd: &str, p: &Value, key: &str) -> Result<Option
     if let Some(name) = v.as_str() {
         return s.track_by_name(name).map(|t| Some(t.id)).ok_or_else(|| bad(cmd, unknown_track(s, &format!("no track named `{name}`"))));
     }
-    Err(bad(cmd, format!("`{key}` must be a track id or name")))
+    Err(bad(cmd, format!("`{key}` must be a track id or name.")))
 }
 
 /// Refusal for a track of the wrong kind where an instrument track is needed: names the track and
@@ -338,7 +338,7 @@ pub fn tracks_param(e: &Engine, cmd: &str, p: &Value) -> Result<Vec<TrackId>> {
 /// Like `tracks_param` but errors when empty.
 pub fn tracks_required(e: &Engine, cmd: &str, p: &Value) -> Result<Vec<TrackId>> {
     let t = tracks_param(e, cmd, p)?;
-    if t.is_empty() { Err(bad(cmd, "no tracks: pass `track`/`tracks` or select tracks")) } else { Ok(t) }
+    if t.is_empty() { Err(bad(cmd, "no tracks: pass `track`/`tracks` or select tracks.")) } else { Ok(t) }
 }
 
 pub use soundcraft_time::MAX_POSITION;

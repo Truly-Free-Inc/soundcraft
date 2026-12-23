@@ -52,7 +52,7 @@ pub fn start() {
                         log::info!("soundcraft-web: wgpu backend {:?}", rs.adapter.get_info().backend);
                     }
                     soundcraft_ui_egui::framework::install_headless(&cc.egui_ctx);
-                    let engine = if query().contains("empty") { Engine::default() } else { soundcraft_engine::demo::demo_engine() };
+                    let engine = if crate::starts_empty(&query()) { Engine::default() } else { soundcraft_engine::demo::demo_engine() };
                     let player = soundcraft_playback::Player::new(Arc::new(engine.session().clone()));
                     let app = SoundApp::new(engine, Some(player), Services::default()).with_control(crate::api::install(cc.egui_ctx.clone()));
                     crate::host::set_context(cc.egui_ctx.clone());

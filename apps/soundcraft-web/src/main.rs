@@ -22,7 +22,7 @@
 //! frames; `pump` keeps answering `window.soundcraft` and running analysis jobs anyway.
 //!
 //! URL query flags: `?webgl` forces the WebGL2 backend instead of WebGPU; `?empty` starts with an
-//! empty session instead of the demo.
+//! empty session instead of the demo, as does `?hub=<origin>`, the page The Hub's Studio opens.
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 #[cfg(target_arch = "wasm32")]
@@ -39,7 +39,32 @@ fn main() {
     web::start();
 }
 
+/// Whether the app starts on an empty session instead of the demo: asked for with `?empty`, or opened by
+/// The Hub's Studio (`?hub=<origin>`), where a new tab is a new project.
+#[cfg(any(target_arch = "wasm32", test))]
+fn starts_empty(query: &str) -> bool {
+    query.trim_start_matches('?').split('&').any(|pair| matches!(pair.split('=').next(), Some("empty" | "hub")))
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 fn main() {
     eprintln!("soundcraft-web only runs in the browser: build it with `trunk build --release` in apps/soundcraft-web");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::starts_empty;
+
+    #[test]
+    fn the_hub_and_empty_start_without_the_demo() {
+        assert!(starts_empty("?hub=http%3A%2F%2F127.0.0.1%3A3773"));
+        assert!(starts_empty("?hub=https%3A%2F%2Fapp.example&control"));
+        assert!(starts_empty("?webgl&hub=x"));
+        assert!(starts_empty("?empty"));
+        assert!(starts_empty("?webgl&empty"));
+        assert!(!starts_empty(""));
+        assert!(!starts_empty("?webgl"));
+        assert!(!starts_empty("?host=parent"));
+        assert!(!starts_empty("?hubs=1&notempty"));
+    }
 }
