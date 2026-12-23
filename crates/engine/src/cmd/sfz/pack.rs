@@ -141,7 +141,7 @@ enum Failure {
 fn too_large() -> EngineError {
     EngineError::Io(format!(
         "the instrument's samples come to more than {} MiB of audio at the session's rate, the most one SFZ instrument may load: pass max_seconds to shorten its samples",
-        MAX_VALUES * 4 >> 20
+        (MAX_VALUES * 4) >> 20
     ))
 }
 

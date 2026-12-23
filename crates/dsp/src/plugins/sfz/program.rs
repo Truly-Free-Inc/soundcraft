@@ -204,6 +204,8 @@ pub struct Region {
     pub veltrack: f32,
     /// -1..=1.
     pub pan: f32,
+    /// Stereo width of a stereo sample, -1..=1 (1 as recorded, 0 mono, -1 swapped).
+    pub width: f32,
     pub env: Envelope,
     pub loop_mode: LoopMode,
     /// Loop points relative to `start`; `loop_end` is exclusive.
@@ -258,6 +260,7 @@ impl Default for Region {
             gain: 1.0,
             veltrack: 1.0,
             pan: 0.0,
+            width: 1.0,
             env: Envelope::default(),
             loop_mode: LoopMode::NoLoop,
             loop_start: 0,
@@ -319,7 +322,7 @@ impl Default for Program {
     }
 }
 
-const MAGIC: &[u8; 8] = b"SCSFZ\0\x03\0";
+const MAGIC: &[u8; 8] = b"SCSFZ\0\x04\0";
 /// Most regions a stored program may hold (the blob is hostile input).
 pub const MAX_REGIONS: usize = 65_536;
 const MAX_TEXT: usize = 1 << 16;
@@ -434,7 +437,7 @@ fn write_region(w: &mut Writer, r: &Region) {
     for v in [r.lokey, r.hikey, u8::from(r.key_trigger), r.lovel, r.hivel] {
         w.u8(v);
     }
-    for v in [r.keycenter, r.keytrack, r.tune, r.gain, r.veltrack, r.pan] {
+    for v in [r.keycenter, r.keytrack, r.tune, r.gain, r.veltrack, r.pan, r.width] {
         w.f32(v);
     }
     let e = r.env;
@@ -488,7 +491,7 @@ fn read_region(rd: &mut Reader) -> Option<Region> {
     r.key_trigger = rd.u8()? != 0;
     r.lovel = rd.u8()?;
     r.hivel = rd.u8()?;
-    for v in [&mut r.keycenter, &mut r.keytrack, &mut r.tune, &mut r.gain, &mut r.veltrack, &mut r.pan] {
+    for v in [&mut r.keycenter, &mut r.keytrack, &mut r.tune, &mut r.gain, &mut r.veltrack, &mut r.pan, &mut r.width] {
         *v = rd.f32()?;
     }
     let e = &mut r.env;

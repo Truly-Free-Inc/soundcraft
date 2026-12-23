@@ -289,3 +289,24 @@ fn sample_paths_start_from_the_sfz_files_folder() {
     assert_eq!(samples, ["Samples/kick.wav"]);
     assert!(p.warnings.lines().iter().any(|w| w.contains("outside the archive")));
 }
+
+#[test]
+fn width_narrows_a_stereo_sample() {
+    let sine: Vec<f32> = (0..48_000).map(|i| 0.5 * (std::f32::consts::TAU * 440.0 * i as f32 / 48_000.0).sin()).collect();
+    let silent = vec![0.0; sine.len()];
+    let mut sides = Vec::new();
+    for width in [1.0, 0.0] {
+        let region = super::program::Region { len: 48_000, lokey: 60, hikey: 60, width, ..Default::default() };
+        let mut p = SfzPlayer::new();
+        p.prepare(48_000.0, 512, 2);
+        assert!(p.load_state(&Program { regions: vec![region], ..Program::default() }.to_bytes()));
+        let s: Arc<dyn SampleSource> = Arc::new(SampleBuffer { sample_rate: 48_000.0, channels: vec![sine.clone(), silent.clone()] });
+        p.set_sample(Some(s));
+        p.note_on(0, 60, 127);
+        let mut io = vec![vec![0.0; 4800]; 2];
+        p.process(&mut io, 4800);
+        sides.push((rms(&io[0]), rms(&io[1])));
+    }
+    assert!(sides[0].0 > 0.1 && sides[0].1 < 1e-6, "as recorded, the right side is silent: {sides:?}");
+    assert!((sides[1].0 - sides[1].1).abs() < 1e-4 && sides[1].1 > 0.05, "width 0 folds it to the middle: {sides:?}");
+}

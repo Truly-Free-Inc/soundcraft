@@ -166,6 +166,7 @@ impl Build {
             "amplitude" => self.amplitude = f(value, 0.0, 100.0).unwrap_or(100.0),
             "amp_veltrack" => self.r.veltrack = f(value, -100.0, 100.0).unwrap_or(100.0) / 100.0,
             "pan" => self.r.pan = f(value, -100.0, 100.0).unwrap_or(0.0) / 100.0,
+            "width" => self.r.width = f(value, -100.0, 100.0).unwrap_or(100.0) / 100.0,
             "ampeg_delay" => e.delay = f(value, 0.0, 100.0).unwrap_or(0.0),
             "ampeg_attack" => e.attack = f(value, 0.0, 100.0).unwrap_or(0.0),
             "ampeg_hold" => e.hold = f(value, 0.0, 100.0).unwrap_or(0.0),

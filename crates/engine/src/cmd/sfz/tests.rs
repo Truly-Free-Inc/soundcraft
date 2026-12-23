@@ -51,7 +51,7 @@ const SFZ: &str = r"// A test instrument.
 <region> sample=high_loud_1.wav lokey=72 hikey=83 pitch_keycenter=78 seq_position=1
 <region> sample=high_loud_2.wav lokey=72 hikey=83 pitch_keycenter=78 seq_position=2
 <group> trigger=release
-<region> sample=release.wav lokey=48 hikey=83 pitch_keycenter=66 amp_veltrack=0
+<region> sample=release.wav lokey=48 hikey=83 pitch_keycenter=66 pitch_keytrack=0 amp_veltrack=0
 <group>
 <region> sample=loop.wav key=90 loop_mode=loop_continuous loop_start=4400 loop_end=8799
 ";

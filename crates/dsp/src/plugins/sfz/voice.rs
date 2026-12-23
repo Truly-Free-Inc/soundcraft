@@ -170,6 +170,7 @@ pub(super) struct Voice {
     step: f64,
     gl: f32,
     gr: f32,
+    width: f32,
     env: Env,
     filter: Option<[Biquad; 2]>,
 }
@@ -232,6 +233,7 @@ impl Voice {
         step: 1.0,
         gl: 0.0,
         gr: 0.0,
+        width: 1.0,
         env: Env::IDLE,
         filter: None,
     };
@@ -290,6 +292,7 @@ impl Voice {
             step: s.step,
             gl: gl * gain,
             gr: gr * gain,
+            width: r.width.clamp(-1.0, 1.0),
             env: Env::start(&env, s.sr),
             filter,
         }
@@ -324,6 +327,12 @@ impl Voice {
             }
             let a = cubic(ch0, self.start, self.len, self.pos);
             let b = ch1.map_or(a, |x| cubic(x, self.start, self.len, self.pos));
+            let (a, b) = if self.width == 1.0 {
+                (a, b)
+            } else {
+                let (mid, side) = ((a + b) * 0.5, (a - b) * 0.5 * self.width);
+                (mid + side, mid - side)
+            };
             let (a, b) = match self.filter.as_mut() {
                 Some([fl, fr]) => (fl.process_sample(a), fr.process_sample(b)),
                 None => (a, b),
