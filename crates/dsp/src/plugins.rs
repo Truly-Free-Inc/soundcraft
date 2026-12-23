@@ -5,6 +5,7 @@ pub mod drums;
 pub mod ducker;
 pub mod dynamics;
 pub mod eq;
+pub mod fm;
 pub mod freq_shifter;
 pub mod harmonic;
 pub mod modulation;
@@ -55,6 +56,7 @@ pub(crate) static REGISTRY: &[&PluginInfo] = &[
     &drums::DRUM_INFO,
     &sampler::SAMPLER_INFO,
     &soundfont::SOUNDFONT_INFO,
+    &fm::FM_INFO,
 ];
 
 /// Constructs an (unprepared) plugin by id.
@@ -94,6 +96,7 @@ pub(crate) fn instantiate(id: &str) -> Option<Box<dyn Plugin>> {
         "drum_synth" => Box::new(drums::DrumSynth::new()),
         "sampler" => Box::new(sampler::Sampler::new()),
         "soundfont" => Box::new(soundfont::SoundFontPlayer::new()),
+        "fm_synth" => Box::new(fm::FmSynth::new()),
         _ => return None,
     })
 }

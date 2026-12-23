@@ -1,7 +1,7 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 //! SoundCraft DSP.
 //!
-//! Realtime plugins (EQ, dynamics, reverb, delay, modulation, harmonic, pitch, utilities and three
+//! Realtime plugins (EQ, dynamics, reverb, delay, modulation, harmonic, pitch, utilities and five
 //! instruments), metering (peak, RMS, ITU-R BS.1770 loudness), spectrum analysis and offline
 //! AudioSuite-style whole-buffer processing.
 //!

@@ -199,6 +199,7 @@ pub fn factory_presets(plugin: &str) -> &'static [Preset] {
         "drum_synth" => &DRUMS,
         "sampler" => &SAMPLER,
         "soundfont" => &SOUNDFONT,
+        "fm_synth" => &crate::plugins::fm::PRESETS,
         _ => &[],
     }
 }
