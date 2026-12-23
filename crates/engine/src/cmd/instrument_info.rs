@@ -4,7 +4,8 @@ use super::{CommandSpec, always, bad, has_selection, str_param, track_param, tra
 
 use crate::{Engine, Result, cmd};
 use serde_json::{Value, json};
-use soundcraft_dsp::{PluginInfo, Unit, presets::factory_presets};
+use soundcraft_dsp::presets::{factory_presets, kept_by_presets};
+use soundcraft_dsp::{PluginInfo, Unit};
 use soundcraft_model::{Insert, TrackId, TrackKind};
 
 pub fn specs() -> Vec<CommandSpec> {
@@ -23,7 +24,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Load Instrument Preset",
             [],
             None,
-            "{track?, preset: id from instrument.presets} → {track, instrument, preset, params} — sets every parameter of the track's built-in instrument to the preset (parameters the preset leaves out go to their defaults); the sampler keeps its sample. One undo step",
+            "{track?, preset: id from instrument.presets} → {track, instrument, preset, params} — sets every parameter of the track's built-in instrument to the preset (parameters the preset leaves out go to their defaults); the sampler keeps its sample, the SoundFont player its font, bank and program. One undo step",
             has_selection,
             load_preset
         ),
@@ -115,7 +116,7 @@ fn load_preset(e: &mut Engine, p: &Value) -> Result<Value> {
         bad(cmd, format!("`{}` has no preset `{wanted}` (presets: {})", info.id, ids.join(", ")))
     })?;
     let ins = e.session_mut().track_mut(t).and_then(|tr| tr.instrument.as_mut()).ok_or_else(|| bad(cmd, "the track has no instrument"))?;
-    for pi in info.params {
+    for pi in info.params.iter().filter(|pi| !kept_by_presets(info.id).contains(&pi.id)) {
         let v = preset.params.iter().find(|(k, _)| *k == pi.id).map_or(pi.default, |(_, v)| *v);
         ins.params.insert(pi.id.to_string(), pi.clamp(v));
     }
