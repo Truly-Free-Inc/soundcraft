@@ -190,7 +190,7 @@ fn clean(notes: Vec<Raw>, o: &LineOptions) -> Vec<Note> {
         .filter(|r| r.note.confidence >= o.min_confidence && r.peak >= 0.1 * loudest && r.note.end - r.note.start >= o.min_secs)
         .filter(|r| {
             let long = r.note.end - r.note.start >= 0.3;
-            long || o.onsets.as_ref().is_none_or(|on| on.iter().any(|t| r.note.start >= t - 0.04 && r.note.start <= t + 0.1))
+            long || o.onsets.as_ref().is_none_or(|on| on.iter().any(|t| (t - 0.04..=t + 0.1).contains(&r.note.start)))
         })
         .filter_map(|r| {
             let mut n = r.note;

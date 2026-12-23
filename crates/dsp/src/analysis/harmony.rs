@@ -99,7 +99,7 @@ pub fn mean_chroma(c: &Chroma, start: f32, end: f32) -> ([f32; 12], f32) {
     let (mut acc, mut e) = ([0.0f32; 12], 0.0f32);
     for (i, (f, w)) in c.frames.iter().zip(&c.energy).enumerate() {
         let t = c.time(i);
-        if t >= start && t < end {
+        if (start..end).contains(&t) {
             for (a, v) in acc.iter_mut().zip(f) {
                 *a += v * w;
             }

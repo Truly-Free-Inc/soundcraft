@@ -19,9 +19,7 @@ const KNOWN_UNREACHED: &[&str] = &[
     "markers.previous",
     "mix.clear_mutes",
     "mix.clear_solos",
-    "mix.compressor_sidechain",
     "mix.insert_move",
-    "mix.load_chain",
     "mix.phase_invert",
     "mix.send_surround_pan",
     "mix.solo_safe",
@@ -35,6 +33,19 @@ const KNOWN_UNREACHED: &[&str] = &[
     "transport.pause",
     "transport.status",
     "video.offset",
+];
+
+/// Studio agent commands: The Hub's agents call these through the page API (`window.soundcraft`),
+/// so they have no menu or button by design.
+const AGENT_ONLY: &[&str] = &[
+    "audio.separate",
+    "audio.transcribe",
+    "instrument.load_preset",
+    "library.load",
+    "midi.notes_add",
+    "mix.compressor_sidechain",
+    "mix.load_chain",
+    "sampler.load",
 ];
 
 fn ui_source() -> String {
@@ -81,7 +92,7 @@ fn every_command_has_a_ui_path() {
             continue;
         }
         let reached = in_menus.contains(c.id) || c.shortcut.is_some() || src.contains(&format!("\"{}\"", c.id));
-        let known = KNOWN_UNREACHED.contains(&c.id);
+        let known = KNOWN_UNREACHED.contains(&c.id) || AGENT_ONLY.contains(&c.id);
         if !reached && !known {
             unreached.push(c.id);
         } else if reached && known {
