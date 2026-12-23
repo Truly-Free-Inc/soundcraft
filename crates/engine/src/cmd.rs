@@ -42,6 +42,7 @@ pub(crate) mod sampler;
 mod setup_more;
 mod sound_design;
 pub(crate) mod soundfont;
+pub(crate) mod sfz;
 mod strip_silence;
 mod surround;
 mod tab;
@@ -178,6 +179,7 @@ pub fn command_specs() -> &'static [CommandSpec] {
         v.extend(instrument::specs());
         v.extend(sampler::specs());
         v.extend(soundfont::specs());
+        v.extend(sfz::specs());
         v.extend(instrument_info::specs());
         v.extend(sound_design::specs());
         v.extend(wavetable::specs());

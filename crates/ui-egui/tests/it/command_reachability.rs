@@ -46,6 +46,8 @@ const AGENT_ONLY: &[&str] = &[
     "mix.compressor_sidechain",
     "mix.load_chain",
     "sampler.load",
+    "sfz.import",
+    "sfz.load",
     "soundfont.import",
     "soundfont.load",
     "soundfont.set_preset",

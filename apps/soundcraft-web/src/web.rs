@@ -90,6 +90,8 @@ enum Purpose {
     Audio,
     Midi,
     SoundFont,
+    /// A ZIP holding an SFZ instrument and its samples, kept for `sfz.load`.
+    Sfz,
 }
 
 const SESSION_EXTS: &[&str] = &[io::BUNDLE_EXTENSION, soundcraft_model::SESSION_EXTENSION];
@@ -107,6 +109,8 @@ impl Purpose {
             Self::Midi
         } else if SOUNDFONT_EXTS.contains(&ext.as_str()) {
             Self::SoundFont
+        } else if ext == "zip" {
+            Self::Sfz
         } else {
             Self::Audio
         }
@@ -128,6 +132,7 @@ impl Purpose {
             Self::Audio => (localization::text("Audio").to_owned(), craft_audio::DECODE_EXTENSIONS.to_vec()),
             Self::Midi => (localization::text("MIDI").to_owned(), MIDI_EXTS.to_vec()),
             Self::SoundFont => (localization::text("SoundFont").to_owned(), SOUNDFONT_EXTS.to_vec()),
+            Self::Sfz => ("ZIP".to_owned(), vec!["zip"]),
         }
     }
 }
@@ -226,6 +231,8 @@ impl WebShell {
             }
             // Not an edit: the font becomes an asset, and soundfont.load gives it to a track.
             Purpose::SoundFont => soundcraft_engine::cmd::import_soundfont(&name, bytes).map(|_| localized_format!("Imported {name}", name = name)),
+            // Not an edit: the archive waits in memory for `sfz.load`.
+            Purpose::Sfz => io::import_sfz_zip(e, &name, bytes).map(|_| localized_format!("Imported {name}", name = name)),
         };
         self.app.ui.status = result.unwrap_or_else(|err| {
             if from_host {

@@ -14,6 +14,7 @@ pub mod pitch;
 pub mod reverb;
 pub mod sampler;
 pub mod soundfont;
+pub mod sfz;
 pub mod strip;
 pub mod synth;
 pub mod utility;
@@ -59,6 +60,7 @@ pub(crate) static REGISTRY: &[&PluginInfo] = &[
     &soundfont::SOUNDFONT_INFO,
     &fm::FM_INFO,
     &wavetable::WAVETABLE_INFO,
+    &sfz::SFZ_INFO,
 ];
 
 /// Constructs an (unprepared) plugin by id.
@@ -100,6 +102,7 @@ pub(crate) fn instantiate(id: &str) -> Option<Box<dyn Plugin>> {
         "soundfont" => Box::new(soundfont::SoundFontPlayer::new()),
         "fm_synth" => Box::new(fm::FmSynth::new()),
         "wavetable_synth" => Box::new(wavetable::WavetableSynth::new()),
+        "sfz" => Box::new(sfz::SfzPlayer::new()),
         _ => return None,
     })
 }

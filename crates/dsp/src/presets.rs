@@ -192,6 +192,12 @@ pub fn kept_by_presets(plugin: &str) -> &'static [&'static str] {
     }
 }
 
+static SFZ: [Preset; 3] = [
+    Preset { id: "init", name: "Default", params: &[] },
+    Preset { id: "octave_down", name: "Octave Down", params: &[("transpose", -12.0)] },
+    Preset { id: "octave_up", name: "Octave Up", params: &[("transpose", 12.0)] },
+];
+
 /// The factory presets of built-in plugin `plugin`, first the one that resets to defaults; none
 /// for a plugin without presets.
 pub fn factory_presets(plugin: &str) -> &'static [Preset] {
@@ -202,6 +208,7 @@ pub fn factory_presets(plugin: &str) -> &'static [Preset] {
         "soundfont" => &SOUNDFONT,
         "fm_synth" => &crate::plugins::fm::PRESETS,
         "wavetable_synth" => &wavetable::WAVETABLE,
+        "sfz" => &SFZ,
         _ => &[],
     }
 }

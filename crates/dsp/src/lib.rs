@@ -1,7 +1,7 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 //! SoundCraft DSP.
 //!
-//! Realtime plugins (EQ, dynamics, reverb, delay, modulation, harmonic, pitch, utilities and six
+//! Realtime plugins (EQ, dynamics, reverb, delay, modulation, harmonic, pitch, utilities and seven
 //! instruments), metering (peak, RMS, ITU-R BS.1770 loudness), spectrum analysis and offline
 //! AudioSuite-style whole-buffer processing.
 //!
@@ -422,7 +422,7 @@ mod trait_default_tests {
         for info in plugins() {
             let mut p = create(info.id).unwrap();
             let s: Arc<dyn SampleSource> = Arc::new(SampleBuffer { sample_rate: 48_000.0, channels: vec![vec![0.0; 16]] });
-            let plays = matches!(info.id, "sampler" | "wavetable_synth");
+            let plays = matches!(info.id, "sampler" | "wavetable_synth" | "sfz");
             assert_eq!(p.set_sample(Some(s)), plays, "{}", info.id);
             assert_eq!(p.set_sample(None), plays, "{}", info.id);
         }
