@@ -204,7 +204,7 @@ pub(crate) fn bands(m: &[f32], sr: u32) -> Value {
     Value::Object(out)
 }
 
-fn spectrogram(m: &[f32], sr: u32) -> std::result::Result<Vec<u8>, String> {
+pub(crate) fn spectrogram(m: &[f32], sr: u32) -> std::result::Result<Vec<u8>, String> {
     use image::ImageEncoder;
     const N: usize = 2048;
     let (w, h) = SPECTROGRAM;

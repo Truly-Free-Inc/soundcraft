@@ -18,6 +18,7 @@ pub mod feature_names;
 pub mod file_access;
 pub mod inspect;
 pub mod io;
+pub mod library;
 pub mod no_input;
 pub mod score;
 
