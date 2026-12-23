@@ -121,16 +121,17 @@ fn db_or_null(db: f32) -> Value {
     if db.is_finite() && db > SILENT_DB { json!(db) } else { Value::Null }
 }
 
-fn mono(ch: &[Vec<f32>]) -> Vec<f32> {
-    let n = ch.iter().map(Vec::len).max().unwrap_or(0);
+pub(crate) fn mono<C: AsRef<[f32]>>(ch: &[C]) -> Vec<f32> {
+    let n = ch.iter().map(|c| c.as_ref().len()).max().unwrap_or(0);
     let k = ch.len().max(1) as f32;
-    (0..n).map(|i| ch.iter().map(|c| c.get(i).copied().unwrap_or(0.0)).sum::<f32>() / k).collect()
+    (0..n).map(|i| ch.iter().map(|c| c.as_ref().get(i).copied().unwrap_or(0.0)).sum::<f32>() / k).collect()
 }
 
-fn measure(ch: &[Vec<f32>], sr: u32) -> Value {
-    let count: usize = ch.iter().map(Vec::len).sum();
+/// Level, loudness, clipping, balance and band energy of planar audio at `sr` Hz.
+pub(crate) fn measure<C: AsRef<[f32]>>(ch: &[C], sr: u32) -> Value {
+    let count: usize = ch.iter().map(|c| c.as_ref().len()).sum();
     let (mut peak, mut sq, mut sum, mut clipped) = (0.0f32, 0.0f64, 0.0f64, 0u64);
-    for x in ch.iter().flatten() {
+    for x in ch.iter().flat_map(|c| c.as_ref()) {
         let a = x.abs();
         peak = peak.max(a);
         sq += f64::from(*x) * f64::from(*x);
@@ -143,6 +144,7 @@ fn measure(ch: &[Vec<f32>], sr: u32) -> Value {
     let rms = soundcraft_dsp::gain_to_db((sq / n).sqrt() as f32);
     let correlation = match ch {
         [l, r] => {
+            let (l, r) = (l.as_ref(), r.as_ref());
             let (mut lr, mut ll, mut rr) = (0.0f64, 0.0f64, 0.0f64);
             for (a, b) in l.iter().zip(r) {
                 lr += f64::from(*a) * f64::from(*b);
@@ -155,12 +157,12 @@ fn measure(ch: &[Vec<f32>], sr: u32) -> Value {
     };
     let mut meter = soundcraft_dsp::meter::LoudnessMeter::new(sr as f32, ch.len().max(1));
     let block = (sr as usize / 10).max(1);
-    let frames = ch.first().map_or(0, Vec::len);
+    let frames = ch.first().map_or(0, |c| c.as_ref().len());
     let mut short_max = f32::NEG_INFINITY;
     let mut pos = 0;
     while pos < frames {
         let end = (pos + block).min(frames);
-        let chunk: Vec<Vec<f32>> = ch.iter().map(|c| c.get(pos..end).unwrap_or_default().to_vec()).collect();
+        let chunk: Vec<Vec<f32>> = ch.iter().map(|c| c.as_ref().get(pos..end).unwrap_or_default().to_vec()).collect();
         meter.process(&chunk, end - pos);
         short_max = short_max.max(meter.short_term_lufs());
         pos = end;
@@ -179,7 +181,7 @@ fn measure(ch: &[Vec<f32>], sr: u32) -> Value {
 }
 
 /// Average energy per frequency band, from Hann-windowed FFT frames of the mono mix.
-fn bands(m: &[f32], sr: u32) -> Value {
+pub(crate) fn bands(m: &[f32], sr: u32) -> Value {
     const N: usize = 4096;
     const EDGES: [(&str, f32, f32); 5] =
         [("sub", 0.0, 60.0), ("low", 60.0, 250.0), ("lowMid", 250.0, 2000.0), ("highMid", 2000.0, 6000.0), ("high", 6000.0, f32::INFINITY)];
@@ -240,7 +242,7 @@ fn heat(t: f32) -> [u8; 3] {
     [0, 1, 2].map(|c| ((a[c] + (b[c] - a[c]) * f) * 255.0).round() as u8)
 }
 
-fn base64(bytes: &[u8]) -> String {
+pub(crate) fn base64(bytes: &[u8]) -> String {
     const ABC: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
     for c in bytes.chunks(3) {

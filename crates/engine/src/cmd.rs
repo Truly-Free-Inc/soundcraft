@@ -7,7 +7,10 @@ use soundcraft_time::{Range, Samples};
 use std::sync::OnceLock;
 
 mod aaf;
+mod analysis_images;
+mod audio_analysis;
 mod audio_midi;
+mod audio_transcribe;
 mod audiosuite;
 mod auto_rename;
 mod clap;
@@ -166,6 +169,8 @@ pub fn command_specs() -> &'static [CommandSpec] {
         v.extend(sampler::specs());
         v.extend(instrument_info::specs());
         v.extend(preview::specs());
+        v.extend(audio_analysis::specs());
+        v.extend(audio_transcribe::specs());
         v.extend(video::specs());
         v.extend(zoom_toggle::specs());
         v.extend(strip_silence::specs());
