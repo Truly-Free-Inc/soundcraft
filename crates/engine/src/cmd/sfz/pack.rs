@@ -174,7 +174,8 @@ pub(crate) fn pack(files: &Reader, sfz: &str, rate: u32, max_seconds: Option<f64
     }
     let samples = placed.values().filter(|p| p.is_some()).count();
     let name = Path::new(sfz).file_stem().and_then(std::ffi::OsStr::to_str).unwrap_or("SFZ").to_string();
-    let program = Program { name, regions, sw_range: parsed.sw_range, sw_default: parsed.sw_default, cc_init: parsed.cc_init, warnings };
+    let program =
+        Program { name, regions, sw_range: parsed.sw_range, sw_default: parsed.sw_default, cc_init: parsed.cc_init, warnings, curves: parsed.curves };
     let audio = AudioBuffer { sample_rate: rate, channels: packer.channels };
     Ok(Packed { program, audio, samples, missing, trimmed: packer.trimmed })
 }

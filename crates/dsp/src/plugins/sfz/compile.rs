@@ -2,7 +2,7 @@
 //! Anything else goes on the warning list.
 
 use super::parse::{Parsed, join};
-use super::program::{CcRange, FilterKind, LoopMode, MAX_CONDITIONS, OffMode, Region, Trigger};
+use super::program::{CcMod, CcRange, FilterKind, LoopMode, MAX_CONDITIONS, MAX_MODS, ModTarget, OffMode, Region, Trigger};
 
 /// `<control>` settings that apply to the regions after them.
 #[derive(Debug, Default, Clone)]
@@ -78,7 +78,7 @@ pub fn key(v: &str) -> Option<i32> {
 }
 
 fn frames(v: &str) -> Option<u64> {
-    num(v).map(|x| x.max(0.0).min(1e15) as u64)
+    num(v).map(|x| x.clamp(0.0, 1e15) as u64)
 }
 
 fn f(v: &str, lo: f64, hi: f64) -> Option<f32> {
@@ -104,6 +104,38 @@ struct Build {
     lokey: i32,
     hikey: i32,
     center: Option<f32>,
+    /// `<target>_curveccN` values, matched to their modulation at the end.
+    curves: Vec<(ModTarget, u8, u8)>,
+}
+
+fn mod_target(name: &str) -> Option<ModTarget> {
+    Some(match name {
+        "amplitude" => ModTarget::Amplitude,
+        "volume" | "gain" => ModTarget::Volume,
+        "pan" => ModTarget::Pan,
+        "amp_veltrack" => ModTarget::Veltrack,
+        "ampeg_delay" => ModTarget::Delay,
+        "ampeg_attack" => ModTarget::Attack,
+        "ampeg_hold" => ModTarget::Hold,
+        "ampeg_decay" => ModTarget::Decay,
+        "ampeg_sustain" => ModTarget::Sustain,
+        "ampeg_release" => ModTarget::Release,
+        "offset" => ModTarget::Offset,
+        "tune" | "pitch" => ModTarget::Tune,
+        _ => return None,
+    })
+}
+
+/// `<target>_onccN` (or SFZ 1's `ampeg_attackccN`, `offset_ccN`) as (target, cc, is a curve).
+fn mod_opcode_name(name: &str) -> Option<(ModTarget, u8, bool)> {
+    let digits = name.len() - name.trim_end_matches(|c: char| c.is_ascii_digit()).len();
+    let (base, n) = name.split_at(name.len() - digits);
+    let cc = n.parse::<u8>().ok().filter(|c| *c < 128)?;
+    if let Some(t) = base.strip_suffix("_curvecc") {
+        return Some((mod_target(t)?, cc, true));
+    }
+    let target = base.strip_suffix("_oncc").or_else(|| base.strip_suffix("_cc")).or_else(|| base.strip_prefix("ampeg_").and(base.strip_suffix("cc")))?;
+    Some((mod_target(target)?, cc, false))
 }
 
 impl Build {
@@ -223,6 +255,34 @@ impl Build {
         true
     }
 
+    fn vel_curve_opcode(&mut self, name: &str, value: &str) -> bool {
+        let Some(k) = name.strip_prefix("amp_velcurve_").and_then(|k| k.parse::<u8>().ok()).filter(|k| *k < 128) else { return false };
+        if let Some(g) = f(value, 0.0, 1.0)
+            && self.r.vel_curve.len() < super::program::MAX_CURVE_POINTS
+        {
+            self.r.vel_curve.retain(|p| p.0 != k);
+            self.r.vel_curve.push((k, g));
+        }
+        true
+    }
+
+    fn mod_opcode(&mut self, name: &str, value: &str) -> bool {
+        let Some((target, cc, is_curve)) = mod_opcode_name(name) else { return false };
+        let Some(v) = num(value) else { return true };
+        if is_curve {
+            self.curves.retain(|(t, c, _)| (*t, *c) != (target, cc));
+            self.curves.push((target, cc, v.clamp(0.0, 255.0) as u8));
+            return true;
+        }
+        let amount = v.clamp(-1e6, 1e6) as f32;
+        match self.r.mods.iter_mut().find(|m| (m.target, m.cc) == (target, cc)) {
+            Some(m) => m.amount = amount,
+            None if self.r.mods.len() < MAX_MODS => self.r.mods.push(CcMod { target, cc, amount, curve: 0 }),
+            None => {}
+        }
+        true
+    }
+
     fn cc_opcode(&mut self, name: &str, value: &str, p: &mut Parsed) -> bool {
         let n = |prefix: &str| name.strip_prefix(prefix).and_then(|n| n.parse::<u8>().ok()).filter(|n| *n < 128);
         let v = num(value).map_or(0, |v| u7(v.round() as i32));
@@ -277,6 +337,7 @@ pub(crate) fn compile(ops: &[(&str, &str)], control: &Control, p: &mut Parsed) -
         lokey: 0,
         hikey: 127,
         center: None,
+        curves: Vec::new(),
     };
     for &(name, value) in ops {
         if name == "sample" {
@@ -289,6 +350,8 @@ pub(crate) fn compile(ops: &[(&str, &str)], control: &Control, p: &mut Parsed) -
             || b.play_opcode(name, value)
             || b.filter_opcode(name, value, p)
             || b.cc_opcode(name, value, p)
+            || b.mod_opcode(name, value)
+            || b.vel_curve_opcode(name, value)
             || is_label(name);
         if !known {
             p.warnings.ignore(name);
@@ -301,6 +364,12 @@ pub(crate) fn compile(ops: &[(&str, &str)], control: &Control, p: &mut Parsed) -
     }
     let path = join(&control.default_path.replace('\\', "/"), &sample)?;
     let mut r = b.r;
+    r.vel_curve.sort_by_key(|p| p.0);
+    for (target, cc, curve) in b.curves {
+        if let Some(m) = r.mods.iter_mut().find(|m| (m.target, m.cc) == (target, cc)) {
+            m.curve = curve;
+        }
+    }
     r.key_trigger = b.lokey >= 0 && b.hikey >= 0;
     r.lokey = u7(b.lokey.min(b.hikey));
     r.hikey = u7(b.lokey.max(b.hikey));
@@ -336,6 +405,9 @@ pub fn place(spec: &RegionSpec, at: Placement) -> Region {
     r.start = at.start;
     r.len = spec.end.map_or(at.frames, |e| scaled(e, at.ratio).min(at.frames));
     r.offset = scaled(r.offset, at.ratio).min(r.len);
+    for m in r.mods.iter_mut().filter(|m| m.target == ModTarget::Offset) {
+        m.amount *= at.ratio as f32;
+    }
     let file = at.file_loop.map(|(s, e)| (scaled(s, at.ratio), scaled(e, at.ratio)));
     let start = spec.loop_start.map(|s| scaled(s, at.ratio)).or(file.map(|f| f.0)).unwrap_or(0);
     let end = spec.loop_end.map(|e| scaled(e.saturating_add(1), at.ratio)).or(file.map(|f| f.1)).unwrap_or(r.len);

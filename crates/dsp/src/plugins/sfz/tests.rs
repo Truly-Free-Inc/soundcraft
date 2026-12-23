@@ -4,7 +4,7 @@ use std::sync::Arc;
 use super::compile::{Placement, key, place};
 use super::parse::{SfzFiles, Token, parse, tokens};
 use super::program::{LoopMode, Program, Trigger};
-use super::{SfzPlayer, VOICES};
+use super::SfzPlayer;
 use crate::{Plugin, SampleBuffer, SampleSource};
 
 struct Mem(HashMap<String, String>);
@@ -89,7 +89,7 @@ fn an_include_loop_stops() {
 fn programs_survive_storage_and_hostile_bytes_are_refused() {
     let files = mem(&[(
         "a.sfz",
-        "<control> set_hdcc20=0.5\n<global> sw_lokey=c1 sw_hikey=d1 sw_default=c1\n<group> sw_last=c1 locc20=1 trigger=release rt_decay=6 seq_length=2 seq_position=2 lorand=0.5 fil_type=hpf_2p cutoff=400 resonance=3 off_by=2 group=1\n<region> sample=a.wav lokey=-1 hikey=-1 on_locc64=127 on_hicc64=127 loop_mode=loop_sustain loop_start=10 loop_end=99 offset=5 end=199",
+        "<control> set_hdcc20=0.5\n<global> sw_lokey=c1 sw_hikey=d1 sw_default=c1\n<group> sw_last=c1 locc20=1 trigger=release rt_decay=6 seq_length=2 seq_position=2 lorand=0.5 fil_type=hpf_2p cutoff=400 resonance=3 off_by=2 group=1\n<region> sample=a.wav lokey=-1 hikey=-1 on_locc64=127 on_hicc64=127 loop_mode=loop_sustain loop_start=10 loop_end=99 offset=5 end=199 amp_velcurve_64=0.5 ampeg_release_oncc72=2 ampeg_release_curvecc72=9 ampeg_attackcc1=0.5\n<curve>curve_index=9 v063=0.25",
     )]);
     let p = parse(&files, "a.sfz").unwrap();
     let spec = &p.regions[0];
@@ -106,7 +106,11 @@ fn programs_survive_storage_and_hostile_bytes_are_refused() {
         sw_default: p.sw_default,
         cc_init: p.cc_init.clone(),
         warnings: p.warnings.lines(),
+        curves: p.curves.clone(),
     };
+    assert_eq!(program.curves.len(), 1);
+    assert_eq!(program.regions[0].mods.len(), 2, "{:?}", program.regions[0].mods);
+    assert_eq!(program.regions[0].vel_curve, vec![(64, 0.5)]);
     assert_eq!(program.sw_range, Some((24, 26)));
     assert!((program.cc_init[20] - 63.5).abs() < 0.01);
     let bytes = program.to_bytes();
@@ -239,9 +243,39 @@ fn prints_cpu_for_a_sixteen_voice_chord() {
     run(&mut p, (48_000.0 * secs) as usize);
     let took = t.elapsed().as_secs_f64();
     assert_eq!(p.active_voices(), 16);
-    assert!(VOICES >= 16);
     println!(
         "sfz cpu: 16 voices (stereo, cubic, 2-pole filter) for {secs} s of 48 kHz audio took {took:.3} s = {:.2}% of one core",
         100.0 * took / secs
     );
+}
+
+#[test]
+fn controller_opcodes_set_the_release_and_level_when_a_note_starts() {
+    // Salamander's notes take their release from cc72 (0.5 by default) and their level from cc7.
+    let text = "<control> set_hdcc72=0.5 set_cc7=127\n<global> ampeg_release_oncc72=2 amplitude_oncc7=100 amplitude_curvecc7=4\n<region> sample=a key=60\n<region> sample=a key=61";
+    let mut p = player(text, &[("a", 440.0)], 4.0);
+    p.note_on(0, 60, 127);
+    let loud = rms(&run(&mut p, 4800));
+    p.note_off(0, 60);
+    run(&mut p, 24_000);
+    assert_eq!(p.active_voices(), 1, "0.5 s after the key went up a 1 s release still sounds");
+    run(&mut p, 48_000);
+    assert_eq!(p.active_voices(), 0);
+    p.midi(0, [0xB0, 7, 64]);
+    p.note_on(0, 61, 127);
+    let soft = rms(&run(&mut p, 4800));
+    assert!(soft < loud * 0.4 && soft > loud * 0.15, "cc7 at half on a square curve is about a quarter: {soft} vs {loud}");
+}
+
+#[test]
+fn curves_and_velocity_curves_draw_straight_lines_between_points() {
+    use super::program::{curve_table, velocity_curve};
+    let t = curve_table(&[(63, 0.25)]);
+    assert_eq!((t[0], t[63], t[127]), (0.0, 0.25, 1.0));
+    assert!((t[95] - (0.25 + 0.75 * 32.0 / 64.0)).abs() < 1e-5);
+    let v = [(40, 0.4), (100, 0.9)];
+    assert_eq!(velocity_curve(&v, 40), 0.4);
+    assert!((velocity_curve(&v, 20) - 0.2).abs() < 1e-5, "from 0 at velocity 0");
+    assert!((velocity_curve(&v, 70) - 0.65).abs() < 1e-5);
+    assert!((velocity_curve(&v, 127) - 1.0).abs() < 1e-5, "to 1 at 127");
 }

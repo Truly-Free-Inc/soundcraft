@@ -182,7 +182,7 @@ fn load(e: &mut Engine, p: &Value) -> Result<Value> {
         "track": t, "instrument": SFZ, "asset": asset, "name": packed.program.name, "sfz": sfz,
         "regions": packed.program.regions.len(), "samples": packed.samples, "missing": packed.missing,
         "trimmed_samples": packed.trimmed, "source": src, "frames": frames, "channels": channels, "sample_rate": rate,
-        "memory_mb": mb(frames, channels), "warnings": packed.program.warnings,
+        "memory_mb": mb(frames, usize::from(channels)), "warnings": packed.program.warnings,
     }))
 }
 
@@ -212,10 +212,10 @@ fn key_map(prog: &Program) -> Vec<Value> {
     let mut groups: Vec<((u8, u8, Trigger, Option<u8>), Vec<&soundcraft_dsp::plugins::sfz::program::Region>)> = Vec::new();
     for r in prog.regions.iter().filter(|r| r.key_trigger) {
         let k = (r.lokey, r.hikey, r.trigger, r.sw_last);
-        match groups.iter_mut().find(|(g, _)| *g == k) {
-            Some((_, v)) => v.push(r),
-            None if groups.len() < 512 => groups.push((k, vec![r])),
-            None => {}
+        if let Some((_, v)) = groups.iter_mut().find(|(g, _)| *g == k) {
+            v.push(r);
+        } else if groups.len() < 512 {
+            groups.push((k, vec![r]));
         }
     }
     groups.sort_by_key(|((lo, hi, ..), _)| (*lo, *hi));
@@ -270,7 +270,7 @@ fn info(e: &mut Engine, p: &Value) -> Result<Value> {
     let audio = ins.sample.and_then(|src| s.source(src));
     v["track"] = json!(t);
     v["source"] = json!(ins.sample);
-    v["memory_mb"] = json!(audio.map(|a| mb(usize::try_from(a.frames).unwrap_or(0), a.channels)));
+    v["memory_mb"] = json!(audio.map(|a| mb(usize::try_from(a.frames).unwrap_or(0), usize::from(a.channels))));
     v["loaded"] = json!(ins.sample.is_some_and(|src| s.pool.contains(src)));
     Ok(v)
 }

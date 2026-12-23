@@ -52,6 +52,8 @@ pub struct Parsed {
     pub sw_default: Option<u8>,
     pub cc_init: Vec<f32>,
     pub warnings: Warnings,
+    /// `<curve>` tables by index.
+    pub curves: Vec<(u8, Vec<f32>)>,
 }
 
 /// Normalises a path as SFZ files write them: `\` becomes `/`, `.` and empty parts go, `..`
@@ -294,6 +296,7 @@ enum Level {
     Master,
     Group,
     Region,
+    Curve,
     Ignored,
 }
 
@@ -303,12 +306,20 @@ struct Walk<'a> {
     master: Vec<(&'a str, &'a str)>,
     group: Vec<(&'a str, &'a str)>,
     region: Option<Vec<(&'a str, &'a str)>>,
+    /// The `<curve>` being read: its index and points.
+    curve: Option<(Option<u8>, Vec<(u8, f32)>)>,
     level: Level,
     parsed: Parsed,
 }
 
 impl<'a> Walk<'a> {
     fn flush(&mut self) {
+        if let Some((Some(index), points)) = self.curve.take()
+            && self.parsed.curves.len() < super::program::MAX_CURVES
+        {
+            self.parsed.curves.retain(|(i, _)| *i != index);
+            self.parsed.curves.push((index, super::program::curve_table(&points)));
+        }
         let Some(own) = self.region.take() else { return };
         let ops: Vec<(&str, &str)> = self.global.iter().chain(&self.master).chain(&self.group).chain(&own).copied().collect();
         if let Some(spec) = compile(&ops, &self.control, &mut self.parsed) {
@@ -342,12 +353,27 @@ impl<'a> Walk<'a> {
                 self.region = Some(Vec::new());
                 Level::Region
             }
-            "curve" | "effect" | "midi" | "sample" => Level::Ignored,
+            "curve" => {
+                self.curve = Some((None, Vec::new()));
+                Level::Curve
+            }
+            "effect" | "midi" | "sample" => Level::Ignored,
             other => {
                 self.parsed.warnings.note(format!("unknown header <{other}> and its opcodes ignored"));
                 Level::Ignored
             }
         };
+    }
+
+    fn curve_point(&mut self, name: &str, value: &str) {
+        let Some((index, points)) = self.curve.as_mut() else { return };
+        let v = value.trim().parse::<f32>().ok().filter(|v| v.is_finite());
+        if name == "curve_index" {
+            *index = v.filter(|v| (0.0..=255.0).contains(v)).map(|v| v as u8);
+        } else if let (Some(k), Some(v)) = (name.strip_prefix('v').and_then(|k| k.parse::<u8>().ok()).filter(|k| *k < 128), v) {
+            points.retain(|p| p.0 != k);
+            points.push((k, v));
+        }
     }
 
     fn opcode(&mut self, name: &'a str, value: &'a str) {
@@ -357,6 +383,7 @@ impl<'a> Walk<'a> {
             Level::Master => self.master.push((name, value)),
             Level::Group => self.group.push((name, value)),
             Level::Region => self.region.get_or_insert_with(Vec::new).push((name, value)),
+            Level::Curve => self.curve_point(name, value),
             Level::Ignored => {}
         }
     }
@@ -366,7 +393,7 @@ impl<'a> Walk<'a> {
 pub fn parse_text(text: &str, warnings: Warnings) -> Parsed {
     let parsed = Parsed { cc_init: vec![0.0; 128], warnings, ..Parsed::default() };
     let mut w =
-        Walk { control: Control::default(), global: Vec::new(), master: Vec::new(), group: Vec::new(), region: None, level: Level::None, parsed };
+        Walk { control: Control::default(), global: Vec::new(), master: Vec::new(), group: Vec::new(), region: None, curve: None, level: Level::None, parsed };
     for t in tokens(text) {
         match t {
             Token::Header(h) => w.header(h),

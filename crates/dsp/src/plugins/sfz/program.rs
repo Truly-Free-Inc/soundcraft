@@ -68,6 +68,99 @@ impl CcRange {
     }
 }
 
+/// What a controller changes when a note starts (`<target>_onccN`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModTarget {
+    /// Multiplies the amplitude by curve × amount %.
+    Amplitude,
+    /// Adds dB.
+    Volume,
+    /// Adds pan %.
+    Pan,
+    /// Adds `amp_veltrack` %.
+    Veltrack,
+    /// Add seconds (sustain: %).
+    Delay,
+    Attack,
+    Hold,
+    Decay,
+    Sustain,
+    Release,
+    /// Adds frames of the packed audio.
+    Offset,
+    /// Adds cents.
+    Tune,
+}
+
+/// One `<target>_onccN=amount` with its `<target>_curveccN` (0..=6, SFZ's predefined curves).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CcMod {
+    pub target: ModTarget,
+    pub cc: u8,
+    pub amount: f32,
+    pub curve: u8,
+}
+
+/// SFZ's predefined curves 0..=6 at `x` (0..=1): linear, bipolar, inverted, bipolar inverted,
+/// square, square root, inverted square root. Others are linear.
+pub fn curve(index: u8, x: f32) -> f32 {
+    let x = x.clamp(0.0, 1.0);
+    match index {
+        1 => 2.0 * x - 1.0,
+        2 => 1.0 - x,
+        3 => 1.0 - 2.0 * x,
+        4 => x * x,
+        5 => x.sqrt(),
+        6 => (1.0 - x).sqrt(),
+        _ => x,
+    }
+}
+
+/// Gain from `amp_velcurve_N` points at velocity `vel`: straight lines between them, from 0 at
+/// velocity 0 and to 1 at 127 unless those are given.
+pub fn velocity_curve(points: &[(u8, f32)], vel: u8) -> f32 {
+    let mut lo = (0u8, 0.0f32);
+    for &(v, g) in points {
+        if v == vel {
+            return g;
+        }
+        if v > vel {
+            let span = f32::from(v - lo.0).max(1.0);
+            return lo.1 + (g - lo.1) * f32::from(vel - lo.0) / span;
+        }
+        lo = (v, g);
+    }
+    let span = f32::from(127 - lo.0.min(127)).max(1.0);
+    lo.1 + (1.0 - lo.1) * f32::from(vel.saturating_sub(lo.0)) / span
+}
+
+/// A `<curve>` table from its `vNNN` points: straight lines between them, 0 at 0 and 1 at 127
+/// unless those are given.
+pub fn curve_table(points: &[(u8, f32)]) -> Vec<f32> {
+    let mut pts: Vec<(u8, f32)> = points.to_vec();
+    pts.sort_by_key(|p| p.0);
+    if pts.first().is_none_or(|p| p.0 != 0) {
+        pts.insert(0, (0, 0.0));
+    }
+    if pts.last().is_none_or(|p| p.0 != 127) {
+        pts.push((127, 1.0));
+    }
+    (0..128u8)
+        .map(|i| {
+            let hi = pts.iter().position(|p| p.0 >= i).unwrap_or(pts.len() - 1);
+            let (b, lo) = (pts.get(hi).copied().unwrap_or((127, 1.0)), pts.get(hi.saturating_sub(1)).copied().unwrap_or((0, 0.0)));
+            if b.0 == i || b.0 <= lo.0 { b.1 } else { lo.1 + (b.1 - lo.1) * f32::from(i - lo.0) / f32::from(b.0 - lo.0) }
+        })
+        .collect()
+}
+
+/// Most `amp_velcurve_N` points and `<curve>` tables kept.
+pub const MAX_CURVE_POINTS: usize = 128;
+pub const MAX_CURVES: usize = 256;
+
+/// Most controller modulations a region keeps.
+pub const MAX_MODS: usize = 8;
+
 /// Amplitude envelope, in seconds (sustain 0..=1).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Envelope {
@@ -139,6 +232,10 @@ pub struct Region {
     pub sw_last: Option<u8>,
     pub conditions: Vec<CcRange>,
     pub on_cc: Option<CcRange>,
+    /// Controller values applied when a note starts.
+    pub mods: Vec<CcMod>,
+    /// `amp_velcurve_N` points (velocity, gain), sorted; empty: `veltrack` decides.
+    pub vel_curve: Vec<(u8, f32)>,
     /// Most voices of this region's group on one key (0: no limit).
     pub note_polyphony: u8,
     /// Most voices of this region's group (0: no limit).
@@ -185,6 +282,8 @@ impl Default for Region {
             sw_last: None,
             conditions: Vec::new(),
             on_cc: None,
+            mods: Vec::new(),
+            vel_curve: Vec::new(),
             note_polyphony: 0,
             polyphony: 0,
         }
@@ -210,15 +309,17 @@ pub struct Program {
     pub cc_init: Vec<f32>,
     /// What the instrument uses that the player ignores, for `sfz.info`.
     pub warnings: Vec<String>,
+    /// `<curve>` tables by index, 128 values each.
+    pub curves: Vec<(u8, Vec<f32>)>,
 }
 
 impl Default for Program {
     fn default() -> Self {
-        Self { name: String::new(), regions: Vec::new(), sw_range: None, sw_default: None, cc_init: vec![0.0; 128], warnings: Vec::new() }
+        Self { name: String::new(), regions: Vec::new(), sw_range: None, sw_default: None, cc_init: vec![0.0; 128], warnings: Vec::new(), curves: Vec::new() }
     }
 }
 
-const MAGIC: &[u8; 8] = b"SCSFZ\0\x01\0";
+const MAGIC: &[u8; 8] = b"SCSFZ\0\x03\0";
 /// Most regions a stored program may hold (the blob is hostile input).
 pub const MAX_REGIONS: usize = 65_536;
 const MAX_TEXT: usize = 1 << 16;
@@ -308,6 +409,20 @@ const FILTERS: [FilterKind; 7] = [
     FilterKind::BandReject2,
 ];
 const OFF_MODES: [OffMode; 3] = [OffMode::Fast, OffMode::Normal, OffMode::Time];
+const TARGETS: [ModTarget; 12] = [
+    ModTarget::Amplitude,
+    ModTarget::Volume,
+    ModTarget::Pan,
+    ModTarget::Veltrack,
+    ModTarget::Delay,
+    ModTarget::Attack,
+    ModTarget::Hold,
+    ModTarget::Decay,
+    ModTarget::Sustain,
+    ModTarget::Release,
+    ModTarget::Offset,
+    ModTarget::Tune,
+];
 
 fn index_of<T: PartialEq>(all: &[T], v: &T) -> u8 {
     all.iter().position(|x| x == v).and_then(|i| u8::try_from(i).ok()).unwrap_or(0)
@@ -352,6 +467,18 @@ fn write_region(w: &mut Writer, r: &Region) {
     w.cc(r.on_cc.unwrap_or(CcRange { cc: 0, lo: 0, hi: 0 }));
     w.u8(r.note_polyphony);
     w.u8(r.polyphony);
+    w.u8(u8::try_from(r.mods.len().min(MAX_MODS)).unwrap_or(0));
+    for m in r.mods.iter().take(MAX_MODS) {
+        w.u8(index_of(&TARGETS, &m.target));
+        w.u8(m.cc);
+        w.f32(m.amount);
+        w.u8(m.curve);
+    }
+    w.u8(u8::try_from(r.vel_curve.len().min(MAX_CURVE_POINTS)).unwrap_or(0));
+    for &(v, g) in r.vel_curve.iter().take(MAX_CURVE_POINTS) {
+        w.u8(v);
+        w.f32(g);
+    }
 }
 
 fn read_region(rd: &mut Reader) -> Option<Region> {
@@ -398,6 +525,20 @@ fn read_region(rd: &mut Reader) -> Option<Region> {
     r.on_cc = has_on.then_some(on);
     r.note_polyphony = rd.u8()?;
     r.polyphony = rd.u8()?;
+    let n = usize::from(rd.u8()?);
+    if n > MAX_MODS {
+        return None;
+    }
+    for _ in 0..n {
+        r.mods.push(CcMod { target: rd.enum_of(&TARGETS)?, cc: rd.u8()?.min(127), amount: rd.f32()?, curve: rd.u8()? });
+    }
+    let n = usize::from(rd.u8()?);
+    if n > MAX_CURVE_POINTS {
+        return None;
+    }
+    for _ in 0..n {
+        r.vel_curve.push((rd.u8()?.min(127), rd.f32()?));
+    }
     Some(r)
 }
 
@@ -418,6 +559,14 @@ impl Program {
         w.u64(warnings.len() as u64);
         for x in warnings {
             w.text(x);
+        }
+        let curves = self.curves.iter().take(MAX_CURVES);
+        w.u64(curves.len() as u64);
+        for (i, table) in curves {
+            w.u8(*i);
+            for k in 0..128 {
+                w.f32(table.get(k).copied().unwrap_or(0.0));
+            }
         }
         let regions = self.regions.iter().take(MAX_REGIONS);
         w.u64(regions.len() as u64);
@@ -442,6 +591,15 @@ impl Program {
         let n = rd.count(MAX_WARNINGS)?;
         for _ in 0..n {
             p.warnings.push(rd.text()?);
+        }
+        let n = rd.count(MAX_CURVES)?;
+        for _ in 0..n {
+            let i = rd.u8()?;
+            let mut table = Vec::with_capacity(128);
+            for _ in 0..128 {
+                table.push(rd.f32()?);
+            }
+            p.curves.push((i, table));
         }
         let n = rd.count(MAX_REGIONS)?;
         for _ in 0..n {

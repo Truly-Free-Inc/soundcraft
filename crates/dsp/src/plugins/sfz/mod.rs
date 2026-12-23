@@ -16,8 +16,8 @@ use std::sync::Arc;
 use crate::params::{Params, lin, param_plumbing};
 use crate::util::{frames_in, sane_channels, sane_sr};
 use crate::{Category, ParamInfo, Plugin, PluginInfo, SampleSource, Unit, db_to_gain};
-use program::{OffMode, Program, Trigger};
-use voice::{FAST_RELEASE, Start, Voice};
+use program::{ModTarget, OffMode, Program, Trigger, curve};
+use voice::{Adjust, FAST_RELEASE, Start, Voice};
 
 const LEVEL: usize = 0;
 const TRANSPOSE: usize = 1;
@@ -296,14 +296,45 @@ impl SfzPlayer {
         }
     }
 
+    /// What region `i`'s controller modulations come to now, and the cents they add.
+    fn adjust(&self, i: usize) -> (Adjust, f32) {
+        let mut a = Adjust::default();
+        let mut cents = 0.0;
+        let Some(r) = self.program.regions.get(i) else { return (a, cents) };
+        for m in &r.mods {
+            let cc = self.cc_value(m.cc);
+            let table = self.program.curves.iter().find(|(i, _)| *i == m.curve).and_then(|(_, t)| t.get(cc.round().clamp(0.0, 127.0) as usize));
+            let x = table.copied().unwrap_or_else(|| curve(m.curve, cc / 127.0)) * m.amount;
+            match m.target {
+                ModTarget::Amplitude => a.gain *= (x / 100.0).max(0.0),
+                ModTarget::Volume => a.gain *= db_to_gain(x.clamp(-144.0, 48.0)),
+                ModTarget::Pan => a.pan += x / 100.0,
+                ModTarget::Veltrack => a.veltrack += x / 100.0,
+                ModTarget::Delay => a.env.delay += x,
+                ModTarget::Attack => a.env.attack += x,
+                ModTarget::Hold => a.env.hold += x,
+                ModTarget::Decay => a.env.decay += x,
+                ModTarget::Sustain => a.env.sustain += x / 100.0,
+                ModTarget::Release => a.env.release += x,
+                ModTarget::Offset => a.offset += f64::from(x),
+                ModTarget::Tune => cents += x,
+            }
+        }
+        (a, cents)
+    }
+
     fn start_voice(&mut self, i: usize, note: u8, vel: u8, gain: f32, from_key: bool) {
         self.make_room(i, note);
+        let (adjust, cents) = self.adjust(i);
         let Some(r) = self.program.regions.get(i) else { return };
-        let semis = (f32::from(note) - r.keycenter) * r.keytrack / 100.0 + r.tune / 100.0 + self.p.v(TRANSPOSE) + self.p.v(TUNE) / 100.0;
+        let semis = (f32::from(note) - r.keycenter) * r.keytrack / 100.0
+            + (r.tune + cents) / 100.0
+            + self.p.v(TRANSPOSE)
+            + self.p.v(TUNE) / 100.0;
         let step = (2f64.powf(f64::from(semis) / 12.0) * f64::from(self.sample_sr) / f64::from(self.sr)).clamp(0.0, MAX_STEP);
         let mono = self.sample.as_deref().is_none_or(|s| s.num_channels() < 2);
         self.ages += 1;
-        let start = Start { region: i, note, vel, from_key, step, gain, sr: self.sr, age: self.ages };
+        let start = Start { note, vel, from_key, step, gain, sr: self.sr, age: self.ages, adjust };
         let v = Voice::begin(r, start, mono);
         let slot = match self.voices.iter().position(|v| !v.active()) {
             Some(s) => s,
@@ -404,7 +435,11 @@ impl Plugin for SfzPlayer {
     }
 
     fn tail_samples(&self) -> usize {
-        let longest = self.program.regions.iter().map(|r| r.env.release).fold(0.0f32, f32::max);
+        let release = |r: &program::Region| {
+            let extra: f32 = r.mods.iter().filter(|m| m.target == ModTarget::Release).map(|m| m.amount.abs()).sum();
+            r.env.release + extra
+        };
+        let longest = self.program.regions.iter().map(release).fold(0.0f32, f32::max);
         let t = (longest + 1.0) * self.sr;
         if t.is_finite() { t.min(1.0e9) as usize } else { 0 }
     }

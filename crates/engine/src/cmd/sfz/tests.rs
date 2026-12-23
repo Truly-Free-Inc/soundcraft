@@ -283,3 +283,53 @@ fn prints_the_load_time_and_memory() {
         started.elapsed().as_secs_f64() * 1000.0
     );
 }
+
+/// Every instrument in each published pack ZIP in the folder `SFZ_PACKS` names loads and sounds a
+/// note. CI downloads the packs; without the variable there is nothing to check.
+#[test]
+fn published_packs_load_and_play() {
+    let Some(dir) = std::env::var_os("SFZ_PACKS") else {
+        println!("SFZ_PACKS not set: no pack zips to load");
+        return;
+    };
+    let mut zips: Vec<_> = std::fs::read_dir(dir).unwrap().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "zip")).collect();
+    zips.sort();
+    assert!(!zips.is_empty(), "SFZ_PACKS names a folder with no zips");
+    for zip in zips {
+        let name = zip.file_name().unwrap().to_string_lossy().into_owned();
+        let bytes = std::fs::read(&zip).unwrap();
+        let listed = crate::io::import_sfz_zip(&mut Engine::default(), &name, bytes.clone()).unwrap();
+        for sfz in listed["instruments"].as_array().unwrap() {
+            // A fresh engine each, so one instrument's audio is gone before the next loads.
+            let mut e = Engine::default();
+            let imported = crate::io::import_sfz_zip(&mut e, &name, bytes.clone()).unwrap();
+            play_pack_instrument(&mut e, &imported["asset"], sfz.as_str().unwrap(), &name);
+        }
+    }
+}
+
+fn play_pack_instrument(e: &mut Engine, asset: &Value, sfz: &str, pack: &str) {
+    let t = instrument_track(e);
+    let started = std::time::Instant::now();
+    let r = e.execute("sfz.load", &json!({"track": t.0, "asset": asset, "instrument": sfz})).unwrap_or_else(|err| panic!("{pack} {sfz}: {err}"));
+    let load_ms = started.elapsed().as_secs_f64() * 1000.0;
+    let info = e.execute("sfz.info", &json!({"track": t.0})).unwrap();
+    let first = &info["key_map"][0];
+    let key = first["keycenter"].as_f64().unwrap_or(60.0).round().clamp(0.0, 127.0) as u8;
+    let vel = first["velocities"][0][1].as_u64().unwrap_or(100).clamp(1, 127) as u8;
+    add_notes(e, t, &[(key, vel, 0, 2)]);
+    let started = std::time::Instant::now();
+    let out = render(e, 4 * Q);
+    let render_ms = started.elapsed().as_secs_f64() * 1000.0;
+    let level = rms(&out[0][..4 * Q]).max(rms(&out[1][..4 * Q]));
+    let warnings = r["warnings"].as_array().map_or(0, Vec::len);
+    println!(
+        "pack {pack} / {sfz}: {} regions, {} samples ({} missing), {:.1} MiB, loaded in {load_ms:.0} ms; key {key} vel {vel} rms {level:.4}, 2 s rendered in {render_ms:.0} ms; {warnings} warnings: {}",
+        r["regions"],
+        r["samples"],
+        r["missing"].as_array().map_or(0, Vec::len),
+        r["memory_mb"].as_f64().unwrap_or(0.0),
+        r["warnings"]
+    );
+    assert!(level > 1e-4, "{pack} {sfz}: key {key} is silent");
+}

@@ -1,6 +1,6 @@
 //! One sounding region: its read position in the packed audio, envelope, filter and pan.
 
-use super::program::{Envelope, FilterKind, LoopMode, Region};
+use super::program::{Envelope, FilterKind, LoopMode, Region, velocity_curve};
 use crate::biquad::{Biquad, FilterType};
 
 /// Level below which a releasing voice ends (-80 dB).
@@ -122,10 +122,26 @@ impl Env {
     }
 }
 
+/// Controller values a region's `_oncc` opcodes add when a note starts.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct Adjust {
+    pub gain: f32,
+    /// Pan and velocity tracking, -1..=1 scale.
+    pub pan: f32,
+    pub veltrack: f32,
+    pub env: Envelope,
+    pub offset: f64,
+}
+
+impl Default for Adjust {
+    fn default() -> Self {
+        Self { gain: 1.0, pan: 0.0, veltrack: 0.0, env: Envelope { sustain: 0.0, ..Envelope::default() }, offset: 0.0 }
+    }
+}
+
 /// What starts a voice, worked out by the player.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Start {
-    pub region: usize,
     pub note: u8,
     pub vel: u8,
     /// Ends when its key is let go (attack-triggered regions).
@@ -135,11 +151,11 @@ pub(super) struct Start {
     pub gain: f32,
     pub sr: f32,
     pub age: u64,
+    pub adjust: Adjust,
 }
 
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Voice {
-    pub region: usize,
     pub note: u8,
     pub group: i64,
     pub off_by: i64,
@@ -202,7 +218,6 @@ pub(super) fn velocity_gain(veltrack: f32, vel: u8) -> f32 {
 
 impl Voice {
     pub(super) const IDLE: Voice = Voice {
-        region: 0,
         note: 0,
         group: 0,
         off_by: 0,
@@ -235,11 +250,21 @@ impl Voice {
     }
 
     pub(super) fn begin(r: &Region, s: Start, mono_source: bool) -> Voice {
-        let p = (r.pan.clamp(-1.0, 1.0) + 1.0) * std::f32::consts::FRAC_PI_4;
+        let a = s.adjust;
+        let pan = (r.pan + a.pan).clamp(-1.0, 1.0);
+        let p = (pan + 1.0) * std::f32::consts::FRAC_PI_4;
         let (gl, gr) = if mono_source {
             (p.cos() * std::f32::consts::SQRT_2, p.sin() * std::f32::consts::SQRT_2)
         } else {
-            ((1.0 - r.pan).min(1.0), (1.0 + r.pan).min(1.0))
+            ((1.0 - pan).min(1.0), (1.0 + pan).min(1.0))
+        };
+        let env = Envelope {
+            delay: (r.env.delay + a.env.delay).max(0.0),
+            attack: (r.env.attack + a.env.attack).max(0.0),
+            hold: (r.env.hold + a.env.hold).max(0.0),
+            decay: (r.env.decay + a.env.decay).max(0.0),
+            sustain: (r.env.sustain + a.env.sustain).clamp(0.0, 1.0),
+            release: (r.env.release + a.env.release).max(0.0),
         };
         let filter = filter_type(r.filter).filter(|_| r.cutoff > 0.0).map(|kind| {
             let cents = r.fil_keytrack * (f32::from(s.note) - r.fil_keycenter) + r.fil_veltrack * f32::from(s.vel) / 127.0;
@@ -248,9 +273,9 @@ impl Voice {
             let b = Biquad::design(kind, fc, q, 0.0, s.sr);
             [b, b]
         });
-        let gain = r.gain * velocity_gain(r.veltrack, s.vel) * s.gain;
+        let vel = if r.vel_curve.is_empty() { velocity_gain(r.veltrack + a.veltrack, s.vel) } else { velocity_curve(&r.vel_curve, s.vel) };
+        let gain = r.gain * vel * s.gain * a.gain;
         Voice {
-            region: s.region,
             note: s.note,
             group: r.group,
             off_by: r.off_by,
@@ -261,11 +286,11 @@ impl Voice {
             len: usize::try_from(r.len).unwrap_or(0),
             loop_start: r.loop_start as f64,
             loop_end: r.loop_end as f64,
-            pos: r.offset as f64,
+            pos: (r.offset as f64 + a.offset).clamp(0.0, r.len as f64),
             step: s.step,
             gl: gl * gain,
             gr: gr * gain,
-            env: Env::start(&r.env, s.sr),
+            env: Env::start(&env, s.sr),
             filter,
         }
     }
